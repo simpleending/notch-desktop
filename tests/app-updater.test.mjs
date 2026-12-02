@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {createRequire} from 'node:module';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,4 +86,24 @@ test('Update installs with restart only after confirmed successful quit; cancell
 test('automatic checks repeat while open and stop when opted out',async()=>{
  const f=await fixture({pollInterval:15,startupDelay:999999});
  try{await new Promise(r=>setTimeout(r,55));assert(f.checks>=2);await f.service.automatic(false);const count=f.checks;await new Promise(r=>setTimeout(r,40));assert.equal(f.checks,count);}finally{f.service.close();}
+});
+
+
+for(const disabledDuringDownload of [false,true])test(`a ready update installs once on normal quit (${disabledDuringDownload?'automatic updates reenabled':'automatic updates stayed on'})`,async()=>{
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'notch-update-quit-hook-'));
+ const app=Object.assign(new EventEmitter(),{isPackaged:true,getVersion:()=> '0.1.50'}),installs=[];
+ const {BaseUpdater}=createRequire(import.meta.url)('electron-updater/out/BaseUpdater.js');
+ const sdk=new BaseUpdater(null,{version:app.getVersion(),onQuit:handler=>app.once('quit',(_event,code)=>handler(code))});
+ sdk.logger=null;sdk.install=(...args)=>installs.push(args);sdk.quitAndInstall=(...args)=>installs.push(args);
+ const service=createAppUpdater({app,updater:sdk,directory,platform:'win32',arch:'x64',startupDelay:999999});
+ try{
+  await service.status();sdk.emit('update-available',{version:'0.1.51'});
+  if(disabledDuringDownload)await service.automatic(false);
+  // Invoke the real pinned SDK's registration path in the same order as download completion.
+  sdk.dispatchUpdateDownloaded({version:'0.1.51'});sdk.addQuitHandler();
+  if(disabledDuringDownload)await service.automatic(true);
+  assert.equal((await service.status()).phase,'ready');assert.deepEqual(installs,[]);
+  service.close();app.emit('quit',{},0);
+  assert.deepEqual(installs,[[true,false]],'Ordinary quit should install a ready update without relaunching.');
+ }finally{service.close();await fs.rm(directory,{recursive:true,force:true});}
 });
