@@ -210,7 +210,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
         if (scope !== 'files') throw new Error('Choose file undo to restore changes. Conversation rewind is unavailable.');
         const result = await rewindFiles(messageId, { dryRun });
         return { ...result, status: result.canRewind ? (dryRun ? 'ready' : 'success') : 'unavailable' };
-      }, async prepareReplacement() {}, async release() { released = true; rewinding.delete(id); } };
+      }, async prepareReplacement() {}, async release() { if (!released) { released = true; rewinding.delete(id); } } };
     },
     async archiveTranscript(id, messages) {
       sessionFile(sessions, id);

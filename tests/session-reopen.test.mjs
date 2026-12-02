@@ -80,7 +80,7 @@ test('opening file undo reserves the session before its checkpoint read complete
     return checkpoint;
   });
   const resume = () => host.query({ cwd: workspace, resumeSessionId: id, model, prompt: 'Continue' });
-  let opening, lease, resumed;
+  let opening, lease, replacement, resumed;
   try {
     await assert.rejects(host.acquireRewind(id), { code: 'ENOENT' });
     const initial = await host.loadSession(id, workspace);
@@ -90,6 +90,10 @@ test('opening file undo reserves the session before its checkpoint read complete
     await opened;
     assert.throws(() => { resumed = resume(); }, /restoring files/, 'A resumed task must not write after Undo reads an older session snapshot');
     finishOpen(); lease = await opening; await lease.release();
+    replacement = await host.acquireRewind(id);
+    await lease.release();
+    assert.throws(() => { resumed = resume(); }, /restoring files/, 'A second release of the previous Undo must not free the new Undo');
+    await replacement.release();
     resumed = resume();
     const events = []; for await (const event of resumed) events.push(event);
     assert.equal(events.at(-1).is_error, false);
@@ -97,6 +101,7 @@ test('opening file undo reserves the session before its checkpoint read complete
   } finally {
     finishOpen();
     if (!lease) await (await opening?.catch(() => {}))?.release();
+    await replacement?.release();
     await resumed?.close(); await resumed?.task;
     await host.workspaceSearch.shutdown();
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
