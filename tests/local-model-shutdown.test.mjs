@@ -68,3 +68,22 @@ test('confirmed quit upgrades an in-flight tray cleanup instead of leaving the h
  assert.equal(host.localModelBusy(),true,'Permanent quit must not reopen the model lifecycle after temporary cleanup.');
  await assert.rejects(host.localModelChange('mount','ollama/a'),/shutting down/);
 });
+
+
+test('confirmed quit at the tray-cleanup completion boundary still seals the lifecycle',async t=>{
+ const f=fixture(),directory=await fs.mkdtemp(path.join(os.tmpdir(),'notch-host-quit-boundary-'));
+ t.mock.method(os,'homedir',()=>directory);
+ let releaseFinished,finishVoice;
+ const released=new Promise(resolve=>releaseFinished=resolve),voiceGate=new Promise(resolve=>finishVoice=resolve);
+ const runtime={...f.runtime,withLocalInference:fn=>fn().finally(releaseFinished)};
+ const host=createHost(directory,{runtime,fetcher:f.fetcher});host.voice={shutdown:()=>voiceGate};
+ t.after(async()=>{finishVoice();host.automations.shutdown();await host.workspaceSearch.shutdown();await fs.rm(directory,{recursive:true,force:true});});
+ const hidden=host.shutdownLocalModels(false);await released;
+ // Let the model operation settle while the independent voice cleanup remains held.
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(host.localModelBusy(),false);
+ finishVoice();await Promise.resolve();await Promise.resolve();
+ const quitting=host.shutdownLocalModels();await Promise.all([hidden,quitting]);
+ assert.equal(host.localModelBusy(),true,'Quit cannot reuse a completed temporary cleanup before its finalizer runs.');
+ await assert.rejects(host.localModelChange('mount','ollama/a'),/shutting down/);
+});

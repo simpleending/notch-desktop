@@ -55,19 +55,21 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
       if(permanent&&!permanentShutdown){permanentShutdown=true;host.automations.shutdown();}
       if(localShutdown)return localShutdown;
       localShutdown=(async()=>{
-        await host.runtimeReady?.catch(()=>{});
-        const failures=[];
-        let finalPass;
-        do {
-          // A confirmed quit can arrive while close-to-tray is still releasing models.
-          // Finish that pass, then close cloud queries and permanently seal the lifecycle.
-          finalPass=permanentShutdown;
-          const queriesClosed=await Promise.allSettled([...queries.values()].filter(query=>finalPass||!query.model?.startsWith('openrouter/')).map(query=>query.close()));
-          const released=await Promise.allSettled([lifecycle.releaseAll(finalPass),host.voice?.shutdown()]);
-          failures.push(...[...queriesClosed,...released].filter(row=>row.status==='rejected').map(row=>row.reason));
-        } while(!finalPass&&permanentShutdown);
-        if(failures.length)throw new AggregateError(failures,'Local model shutdown did not complete.');
-      })().finally(()=>{if(!permanentShutdown)localShutdown=undefined;});
+        try {
+          await host.runtimeReady?.catch(()=>{});
+          const failures=[];
+          let finalPass;
+          do {
+            // A confirmed quit can arrive while close-to-tray is still releasing models.
+            // Finish that pass, then close cloud queries and permanently seal the lifecycle.
+            finalPass=permanentShutdown;
+            const queriesClosed=await Promise.allSettled([...queries.values()].filter(query=>finalPass||!query.model?.startsWith('openrouter/')).map(query=>query.close()));
+            const released=await Promise.allSettled([lifecycle.releaseAll(finalPass),host.voice?.shutdown()]);
+            failures.push(...[...queriesClosed,...released].filter(row=>row.status==='rejected').map(row=>row.reason));
+          } while(!finalPass&&permanentShutdown);
+          if(failures.length)throw new AggregateError(failures,'Local model shutdown did not complete.');
+        } finally {if(!permanentShutdown)localShutdown=undefined;}
+      })();
       return localShutdown;
     },
     async mountedOllamaKeys() { return [...new Set((await lifecycle.mountedOllama()).map(row=>row.key))]; },
