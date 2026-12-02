@@ -24,6 +24,7 @@ export function createAutomationBackground({ app, BrowserWindow, Tray, Menu, dir
   });
   app.on('will-quit', () => { tray?.destroy(); tray = undefined; });
   return {
+    cancelQuit(){quitting=false;},
     async start() { await ready; await syncTray(); },
     async settings(value) {
       if (value === undefined) { await ready; return { enabled }; }

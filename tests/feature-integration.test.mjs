@@ -100,7 +100,7 @@ test('background mode persists, only hides the primary window, and respects expl
   await background.start(); app.emit('browser-window-created', {}, window);
   let prevented = 0; const event = { preventDefault: () => prevented++ };
   window.emit('close', event); assert.equal(prevented, 0);
-  await background.settings(true); window.emit('close', event); assert.equal(hidden, 1); assert.equal(prevented, 1);
+  assert.deepEqual(structuredClone(await background.settings(true)),{enabled:true}); window.emit('close', event); assert.equal(hidden, 1); assert.equal(prevented, 1);
   assert.equal(JSON.parse(await fs.readFile(path.join(directory, 'automation-background.json'))).enabled, true);
   app.quit(); window.emit('close', event); assert.equal(prevented, 1); app.emit('will-quit'); assert.equal(destroyed, 1);
 });
@@ -142,4 +142,18 @@ test('local models really run in a private Git checkout when isolation is select
     });
     assert.equal(await fs.readFile(path.join(cwd, 'note.txt'), 'utf8'), provider);
   }
+});
+
+test('cancelling an explicit quit restores close-to-tray before the next window close',async t=>{
+ const app=new EventEmitter(),window=new EventEmitter();let hidden=0,prevented=0;
+ Object.assign(app,{getFileIcon:async()=>({}),quit(){app.emit('before-quit');}});
+ Object.assign(window,{isDestroyed:()=>false,isMinimized:()=>false,webContents:{getURL:()=> 'file:///index.html'},hide:()=>hidden++,show(){},focus(){}});
+ class Tray extends EventEmitter{setToolTip(){}setContextMenu(){}destroy(){}}
+ const background=createAutomationBackground({app,BrowserWindow:{getAllWindows:()=>[window]},Tray,Menu:{buildFromTemplate:items=>items},directory:await folder(t)});
+ t.after(()=>app.emit('will-quit'));
+ await background.start();await background.settings(true);app.emit('browser-window-created',{},window);
+ app.quit();background.cancelQuit?.();
+ window.emit('close',{preventDefault(){prevented++;}});
+ assert.equal(prevented,1,'The next close after a cancelled quit must still use the selected background preference.');assert.equal(hidden,1);
+ app.quit();window.emit('close',{preventDefault(){prevented++;}});assert.equal(prevented,1,'A later confirmed quit must still be allowed.');
 });
