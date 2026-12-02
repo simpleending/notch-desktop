@@ -56,11 +56,11 @@ export function createLocalModelLifecycle({fetcher=fetch, runtime=localRuntime, 
     let active=await mounted();
     const selected=active.filter(item=>item.key===key);
     if(action==='eject'||action==='toggle'&&selected.length){for(const item of selected)await eject(item);if((await mounted()).some(item=>item.key===key))throw Error('The model is still loaded. Refresh and retry ejecting it.');await pin(key,false);return{loaded:false};}
-    const rows=await catalog(),row=rows.find(row=>row.key===key);
+    const rows=await catalog(key),row=rows.find(row=>row.key===key);
     if(!row)throw Error('Choose an installed local model.');
     for(const item of active)if(!keep(item,key))await eject(item);
     // Recheck real free memory after releasing the previous model.
-    const verified=(await catalog()).find(item=>item.key===key);
+    const verified=(await catalog(key)).find(item=>item.key===key);
     if(!verified?.enabled)throw Error(verified?.description||'This model does not fit current memory.');
     const limit=context(key,verified),model=key.slice(key.indexOf('/')+1);
     try{if(key.startsWith('ollama/')){

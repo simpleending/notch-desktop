@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp} from 'node:fs/promises';
+import {mkdtemp,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHost} from '../src/notch-host.mjs';
@@ -76,4 +76,35 @@ test('refresh commits maps atomically and an Ollama outage does not block cloud 
     for(const root of roots)f.states.set(root,Error('offline'));await f.host.listModels(true);assert.match(f.host.getModelDiscoveryWarning(),/cached/);
     assert.equal((await turn(f,cloud.key)).is_error,false);assert.equal(f.runs[1].context,32768);
   }finally{await f.host.workspaceSearch.shutdown();}
+});
+
+
+test('mounting a cached model on an unreachable daemon does not unload a healthy resident',async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'notch-discovery-mount-'));
+  t.mock.method(os,'homedir',()=>directory);
+  const loaded=new Map([[roots[1],'resident']]),writes=[];
+  let reachable=true;
+  const runtime={withLocalInference:async fn=>fn(),colibriStatus:async()=>({running:false}),strataStatus:async()=>({running:false}),loadedMlxModel:()=>undefined};
+  const host=createHost(directory,{runtime,hardware:async()=>({totalMemory:32*GiB,availableMemory:24*GiB,totalVram:0,availableVram:0}),fetcher:async(url,options)=>{
+    const {origin,pathname}=new URL(url);
+    if(origin===roots[0]&&!reachable)throw Error('Ollama connection timed out');
+    if(pathname==='/api/tags')return Response.json({models:[row(origin===roots[0]?'alpha':'resident')]});
+    if(pathname==='/api/ps')return Response.json({models:loaded.has(origin)?[row(loaded.get(origin))]:[]});
+    if(pathname==='/api/show')return Response.json(metadata);
+    assert.equal(pathname,'/api/generate');
+    const {model,keep_alive}=JSON.parse(options.body);writes.push([model,keep_alive]);
+    if(keep_alive===0)loaded.delete(origin);else loaded.set(origin,model);
+    return Response.json({done:true});
+  }});
+  t.after(async()=>{await host.workspaceSearch.shutdown();await rm(directory,{recursive:true,force:true});});
+  await host.listModels(true);reachable=false;
+  const models=await host.listModels(true);
+  assert.ok(models.some(model=>model.key==='ollama/alpha'&&model.enabled),'The previously loadable cached choice must stay visible.');
+  const attempted=await host.localModelChange('mount','ollama/alpha').then(()=>null,error=>error);
+  assert.deepEqual(writes,[],'Do not unload a working model before verifying the replacement daemon.');
+  assert.match(attempted?.message??'',/verify the local model/);
+  assert.equal(loaded.get(roots[1]),'resident');assert.equal(host.localModelBusy(),false);
+  reachable=true;
+  assert.deepEqual(await host.localModelChange('mount','ollama/alpha'),{loaded:true});
+  assert.deepEqual(writes,[['resident',0],['alpha',-1]]);
 });

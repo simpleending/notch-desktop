@@ -38,6 +38,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
   const rewinding = new Set();
   let lifecycle;
   let localShutdown,permanentShutdown=false;
+  const assertModelVerified=key=>{if(unverifiedModels.has(key))throw new Error('Could not verify the local model. Start Ollama or refresh to retry.');};
   const host = {
     knowledge: createKnowledge(dataDirectory),
     remoteWorkspace: (target, signal) => createRemoteWorkspace(host.remoteSsh, target, signal),
@@ -237,7 +238,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
           // Memory may have changed since the picker opened; size again before loading.
           if (!turn.model?.startsWith('openrouter/')) await host.listModels(true);
           const model = host.resolveModelChoice(turn.model);
-          if(unverifiedModels.has(model))throw new Error('Could not verify the local model. Start Ollama or refresh to retry.');
+          assertModelVerified(model);
           const apiKey = model.startsWith('openrouter/') ? await host.modelManager?.key('openrouter') : undefined;
           turn = { ...turn, knowledge: host.knowledge, prepareLocalModel:model.startsWith('openrouter/')?undefined:()=>lifecycle.prepare(model), instructions: desktopInstructionsForContext(turn.instructions, profiles.get(model)?.contextWindow || 8192) };
           if (model.startsWith('openrouter/') && !apiKey) throw new Error('Connect an OpenRouter API key in the model picker.');
@@ -261,7 +262,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
   };
   host.automations=createAutomations(dataDirectory,{host});
   host.runtimeMaintenance=createRuntimeMaintenance();
-  lifecycle=createLocalModelLifecycle({fetcher,runtime,preferenceFile:path.join(dataDirectory,'manual-model-mounts.json'),catalog:()=>host.listModels(true),endpoint:key=>endpoints.get(key),
+  lifecycle=createLocalModelLifecycle({fetcher,runtime,preferenceFile:path.join(dataDirectory,'manual-model-mounts.json'),catalog:async key=>{const rows=await host.listModels(true);assertModelVerified(key);return rows;},endpoint:key=>endpoints.get(key),
     invalidate:()=>{modelRevision++;fetchedAt=0;},
     context:(key,row)=>key.startsWith('ollama/')||host.modelManager?.requestedContext?.(key)?row.defaultContextWindow:undefined,
     assertIdle:()=>{if([...queries.values()].some(query=>query.active&&!query.model?.startsWith('openrouter/')))throw Error('Finish or interrupt the current local response before loading or ejecting a model.');}});
