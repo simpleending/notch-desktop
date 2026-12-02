@@ -48,6 +48,10 @@ export function createWorkspaceSearch(startWorker = startUtility) {
       } catch (error) {
         const request = pending.get(id);
         if (request) { pending.delete(id); clearTimeout(request.timer); request.reject(error); }
+      } finally {
+        // Cancellation can happen before a child exists, so cancel() could not
+        // arm its idle timeout. Release a late-started, now unused worker too.
+        if (!pending.size && worker) { clearTimeout(idle); idle = setTimeout(() => stop(cancelled()), 60000); idle.unref?.(); }
       }
       return result;
     },

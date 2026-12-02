@@ -54,3 +54,32 @@ test('superseded and cancelled searches never deliver stale results, and crashes
   await assert.rejects(crash,/exited/);
   await service.shutdown(); await assert.rejects(service.search('picker','project',3,'z'),/CANCELLED/);
 });
+
+test('cancelling file search during worker startup still releases the idle worker', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let finishStartup, start;
+  const started = new Promise(resolve => { start = resolve; });
+  const children = [], messages = [];
+  const service = createWorkspaceSearch(() => {
+    const child = new EventEmitter(); child.killed = false;
+    child.postMessage = message => messages.push(message);
+    child.kill = () => { child.killed = true; return true; };
+    children.push(child);
+    if (children.length === 1) { start(); return new Promise(resolve => { finishStartup = () => resolve(child); }); }
+    return child;
+  });
+  try {
+    const cancelled = service.search('picker', 'project', 0, 'old');
+    const rejection = assert.rejects(cancelled, /CANCELLED/);
+    await started; service.cancel('picker'); finishStartup(); await rejection;
+    assert.deepEqual(messages, [], 'A cancelled search must never be sent to the worker');
+    t.mock.timers.tick(59999); assert.equal(children[0].killed, false);
+    t.mock.timers.tick(1); assert.equal(children[0].killed, true, 'An unused search worker must not stay alive indefinitely');
+    const fresh = service.search('picker', 'project', 1, 'new');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(children.length, 2, 'A later search should create a fresh worker');
+    const request = messages.at(-1);
+    children[1].emit('message', { id: request.id, result: { entries: [{ path: 'new' }] } });
+    assert.equal((await fresh).entries[0].path, 'new');
+  } finally { finishStartup?.(); await service.shutdown(); }
+});
