@@ -213,7 +213,9 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
       if(!model.startsWith('openrouter/')&&lifecycle.busy)throw Error('Wait for the local model to finish loading or ejecting.');
       const id = request.resumeSessionId || request.sessionId;
       const current = queries.get(id);
-      if (id && ((current && !current.closed && !current.ended) || rewinding.has(id))) throw new Error('This session is already open or restoring files.');
+      // A closed turn may still be saving interrupted tool activity. Do not let a
+      // resumed query race that final save and overwrite its newer history.
+      if (id && ((current && (current.active || (!current.closed && !current.ended))) || rewinding.has(id))) throw new Error('This session is already open or restoring files.');
       const query = new NotchQuery(host, { ...request, model, cwd: request.cwd || process.cwd() }, {
         runTurn: async turn => {
           if (rewinding.has(turn.sessionId)) throw new Error('Finish undo before starting another turn.');
