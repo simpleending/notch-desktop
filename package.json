@@ -1,6 +1,6 @@
 {
   "name": "@freesyntax/notch-desktop",
-  "version": "0.1.51",
+  "version": "0.1.52",
   "private": true,
   "type": "module",
   "description": "notch by freesyntax.dev: local models first, optional provider API keys",
@@ -72,9 +72,11 @@
     "typescript": "5.9.3"
   },
   "overrides": {
+    "cross-spawn": "7.1.0",
     "esbuild": "0.28.2",
     "glob": "$glob",
-    "minimatch": "$minimatch"
+    "minimatch": "$minimatch",
+    "ws": "8.23.0"
   },
   "engines": {
     "node": ">=22.19.0"

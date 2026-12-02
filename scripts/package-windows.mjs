@@ -88,6 +88,21 @@ await fs.rm(cliTarget,{recursive:true,force:true});
 await fs.cp(cliSource,cliTarget,{recursive:true});
 await fs.access(path.join(cliTarget,'dist/origin-credential.js'));
 await copyOriginRuntime(root, path.join(unpacked, 'notch/node_modules'));
+// The inherited workbench has its own dependency tree outside the refreshed Notch tree.
+const dependencyOverrides=JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8')).overrides;
+const refreshedDependencies=['cross-spawn','ws'];
+for(const name of refreshedDependencies){
+  const replacement=path.join(dependenciesTarget,name),target=path.join(unpacked,'node_modules',name);
+  assert.equal(JSON.parse(await fs.readFile(path.join(replacement,'package.json'),'utf8')).version,dependencyOverrides[name],`Packaged ${name} must match the tested dependency lock.`);
+  if(!target.startsWith(path.resolve(staging)+path.sep))throw new Error('Invalid workbench dependency target.');
+  await fs.rm(target,{recursive:true,force:true});
+  await fs.cp(replacement,target,{recursive:true});
+}
+for(const entry of await fs.readdir(unpacked,{recursive:true,withFileTypes:true})){
+  if(entry.name!=='package.json'||!refreshedDependencies.includes(path.basename(entry.parentPath)))continue;
+  const {name,version}=JSON.parse(await fs.readFile(path.join(entry.parentPath,entry.name),'utf8'));
+  assert.equal(version,dependencyOverrides[name],`Stale packaged dependency: ${entry.parentPath}`);
+}
 console.log(JSON.stringify({zodCompatibilityPatches:await patchZodTree(path.join(unpacked,'node_modules'),path.join(root,'node_modules/zod-v4'))}));
 console.log(JSON.stringify({zodRuntimePatches:await patchZodTree(path.join(unpacked,'notch/node_modules'),path.join(root,'node_modules/zod-v4'))}));
 await fs.access(path.join(cliTarget,'dist/native/notch-hardware-win32-x64.exe'));
