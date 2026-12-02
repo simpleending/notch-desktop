@@ -17,6 +17,24 @@ function fixture() {
   return {files,target,service:{async connectLocalAgent(){},getWorkspaceProvider(){return provider;}}};
 }
 
+for (const replaceAll of [false, true]) test(`SSH edit preserves literal replacement text (${replaceAll ? 'all matches' : 'one match'})`, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'notch-ssh-literal-edit-'));
+  t.mock.method(os, 'homedir', () => directory);
+  t.after(async () => {
+    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const { files, target, service } = fixture();
+  const original = replaceAll ? 'before TARGET between TARGET after' : 'before TARGET after';
+  const replacement = "literal $& $$ $` $' $1 \\ text";
+  files.set('sample.txt', original);
+  const remote = await createRemoteWorkspace(service, target);
+  await remote.execute('read', { path: 'sample.txt' });
+  const result = await remote.execute('edit', { path: 'sample.txt', old_string: 'TARGET', new_string: replacement, replace_all: replaceAll });
+  assert.equal(result.isError, undefined);
+  assert.equal(files.get('sample.txt'), original.split('TARGET').join(replacement));
+});
+
 test('SSH rejects unsupported background mode before executing a foreground command',async()=>{
   const {target,service}=fixture(),remote=await createRemoteWorkspace(service,target);
   const result=await remote.execute('shell',{command:'node server.mjs',background:true});

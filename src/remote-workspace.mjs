@@ -74,7 +74,9 @@ export async function createRemoteWorkspace(service, target, signal) {
           if (name === 'edit') {
             if (current === null || !args.old_string || !current.includes(args.old_string)) throw new Error('The exact old_string was not found.');
             if (!args.replace_all && current.indexOf(args.old_string) !== current.lastIndexOf(args.old_string)) throw new Error('old_string is not unique; include more context.');
-            content = args.replace_all ? current.replaceAll(args.old_string, args.new_string) : current.replace(args.old_string, args.new_string);
+            // Source text is literal: replacement tokens such as $& and $$ must not expand.
+            const replacement = () => args.new_string;
+            content = args.replace_all ? current.replaceAll(args.old_string, replacement) : current.replace(args.old_string, replacement);
           }
           await write(file, content, current, signal); versions.set(file, content);
           return { content: `Updated ${file} over SSH.` };
