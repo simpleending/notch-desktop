@@ -179,11 +179,17 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
     },
     async acquireRewind(id) {
       if (queries.get(id)?.active || rewinding.has(id)) throw new Error('Finish the active turn or undo before restoring files.');
-      const stored = JSON.parse(await fs.readFile(sessionFile(sessions, id), 'utf8'));
-      const state = await host.loadSession(id, stored.cwd, stored.executionTarget);
-      const checkpoints = await host.openCheckpoints(id, state.cwd, state.executionTarget);
-      if (queries.get(id)?.active || rewinding.has(id)) throw new Error('Finish the active turn or undo before restoring files.');
+      // Reserve before reading: a short new turn could otherwise save between these reads.
       rewinding.add(id);
+      let state, checkpoints;
+      try {
+        const stored = JSON.parse(await fs.readFile(sessionFile(sessions, id), 'utf8'));
+        state = await host.loadSession(id, stored.cwd, stored.executionTarget);
+        checkpoints = await host.openCheckpoints(id, state.cwd, state.executionTarget);
+      } catch (error) {
+        rewinding.delete(id);
+        throw error;
+      }
       let released = false;
       const rewindFiles = async (messageId, options = {}) => {
         if (released) throw new Error('Undo access has been released.');

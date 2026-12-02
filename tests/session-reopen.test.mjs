@@ -56,3 +56,50 @@ test('reopening a closing session waits for interrupted tool cleanup and its fin
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('opening file undo reserves the session before its checkpoint read completes', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'notch-session-undo-open-'));
+  t.mock.method(os, 'homedir', () => root);
+  const workspace = path.join(root, 'project'); await fs.mkdir(workspace);
+  const model = 'openrouter/fixture/session';
+  const host = createHost(path.join(root, 'profile'), {
+    fetcher: async () => { throw Error('This test must not access the network.'); },
+    runTurn: async turn => ({ status: 'completed', messages: turn.messages }),
+  });
+  host.resolveModelChoice = () => model;
+  host.modelManager = { key: async () => 'fixture-only', fallbacks: () => [] };
+  const id = 'undo-open-chat';
+  let checkpointOpened, finishOpen;
+  const opened = new Promise(resolve => { checkpointOpened = resolve; });
+  const openGate = new Promise(resolve => { finishOpen = resolve; });
+  const openCheckpoints = host.openCheckpoints;
+  let holdNextOpen = true;
+  t.mock.method(host, 'openCheckpoints', async (...args) => {
+    const checkpoint = await openCheckpoints(...args);
+    if (holdNextOpen) { holdNextOpen = false; checkpointOpened(); await openGate; }
+    return checkpoint;
+  });
+  const resume = () => host.query({ cwd: workspace, resumeSessionId: id, model, prompt: 'Continue' });
+  let opening, lease, resumed;
+  try {
+    await assert.rejects(host.acquireRewind(id), { code: 'ENOENT' });
+    const initial = await host.loadSession(id, workspace);
+    initial.messages.push({ role: 'user', content: 'Earlier turn' });
+    await host.saveSession(id, initial);
+    opening = host.acquireRewind(id);
+    await opened;
+    assert.throws(() => { resumed = resume(); }, /restoring files/, 'A resumed task must not write after Undo reads an older session snapshot');
+    finishOpen(); lease = await opening; await lease.release();
+    resumed = resume();
+    const events = []; for await (const event of resumed) events.push(event);
+    assert.equal(events.at(-1).is_error, false);
+    assert.deepEqual((await host.loadSession(id, workspace)).messages.map(row => row.content), ['Earlier turn', 'Continue']);
+  } finally {
+    finishOpen();
+    if (!lease) await (await opening?.catch(() => {}))?.release();
+    await resumed?.close(); await resumed?.task;
+    await host.workspaceSearch.shutdown();
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
