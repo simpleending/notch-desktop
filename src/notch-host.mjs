@@ -143,9 +143,14 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
         }
         // A failed transport is not an empty inventory; stale entries cannot start a local turn.
         for(const row of retained)if(!unique.has(row.key)){unique.set(row.key,{...row});nextEndpoints.set(row.key,endpoints.get(row.key));nextProfiles.set(row.key,{...profiles.get(row.key)});unverified.add(row.key);}
-        if (host.modelManager) for (const row of await host.modelManager.mlxModels(hardware)) { unique.set(row.key,{...row,running:row.key==='mlx/'+runtime.loadedMlxModel()}); nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens}); }
-        if (host.modelManager?.strataModels) for(const row of await host.modelManager.strataModels(hardware)){unique.set(row.key,row);nextEndpoints.set(row.key,'http://127.0.0.1:11438/v1');nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens});}
-        if (host.modelManager?.colibriModels) for (const row of await host.modelManager.colibriModels(hardware)) { unique.set(row.key,row); nextEndpoints.set(row.key,'http://127.0.0.1:11437/v1'); nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens}); }
+        const missingEngines=[];
+        const engineModels=async(label,method)=>{
+          try{return await host.modelManager?.[method]?.(hardware)??[];}
+          catch{missingEngines.push(label);return [];}
+        };
+        for (const row of await engineModels('MLX','mlxModels')) { unique.set(row.key,{...row,running:row.key==='mlx/'+runtime.loadedMlxModel()}); nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens}); }
+        for(const row of await engineModels('Strata','strataModels')){unique.set(row.key,row);nextEndpoints.set(row.key,'http://127.0.0.1:11438/v1');nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens});}
+        for (const row of await engineModels('Colibri','colibriModels')) { unique.set(row.key,row); nextEndpoints.set(row.key,'http://127.0.0.1:11437/v1'); nextProfiles.set(row.key,{contextWindow:row.defaultContextWindow,nativeContext:row.maxInputTokens,maxOutputTokens:row.maxOutputTokens}); }
         const nextModels=[...unique.values()];
         let nextDefault=nextModels.find(row=>row.isDefault&&row.enabled)?.key||nextModels.find(row=>row.enabled)?.key;
         if (host.modelManager) {
@@ -156,7 +161,10 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
         if(hardware.mlxSupported)nextDefault=nextModels.find(row=>row.provider==='mlx'&&row.enabled)?.key||nextDefault;
         if(nextDefault)nextModels.unshift({...nextModels.find(row=>row.key===nextDefault),key:'auto',displayName:'local model',isDefault:true});
         models=nextModels;defaultModel=nextDefault;endpoints=nextEndpoints;profiles=nextProfiles;unverifiedModels=unverified;
-        discoveryWarning=unverified.size?'Could not refresh Ollama. Showing cached models; start Ollama or refresh to retry.':undefined;
+        const warnings=[];
+        if(unverified.size)warnings.push('Could not refresh Ollama. Showing cached models; start Ollama or refresh to retry.');
+        if(missingEngines.length)warnings.push(`Could not refresh ${missingEngines.join(', ')}. Check the engine and model folder, then refresh.`);
+        discoveryWarning=warnings.join(' ')||undefined;
         cachedRevision=revision;fetchedAt=unverified.size?0:Date.now();return models;
       })().finally(() => { pending = undefined; });
       const rows=await pending;return cachedRevision===modelRevision?rows:host.listModels(true);

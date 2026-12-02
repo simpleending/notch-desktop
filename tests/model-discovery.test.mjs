@@ -7,13 +7,13 @@ import {createHost} from '../src/notch-host.mjs';
 const roots=['http://127.0.0.1:11436','http://127.0.0.1:11434'],GiB=2**30;
 const metadata={capabilities:['tools'],model_info:{'general.architecture':'test','test.context_length':131072}};
 const row=name=>({name,size:GiB,digest:name});
-async function fixture(){
+async function fixture({runtime,prepareLocal=false}={}){
   const directory=await mkdtemp(path.join(os.tmpdir(),'notch-discovery-')),states=new Map([[roots[0],[row('alpha')]],[roots[1],[]]]),runs=[];let show=metadata,tags=0;
-  const host=createHost(directory,{hardware:async()=>({totalMemory:32*GiB,availableMemory:24*GiB,totalVram:16*GiB,availableVram:16*GiB}),fetcher:async url=>{
+  const host=createHost(directory,{runtime,hardware:async()=>({totalMemory:32*GiB,availableMemory:24*GiB,totalVram:16*GiB,availableVram:16*GiB}),fetcher:async url=>{
     let value;if(url.endsWith('/api/tags')){tags++;value=states.get(new URL(url).origin);value=typeof value==='function'?await value():value;if(value instanceof Error)throw value;value={models:value};}
     else value=url.endsWith('/api/ps')?{models:[]}:typeof show==='function'?await show():show;
     return {ok:true,json:async()=>value};
-  },runTurn:async turn=>{runs.push({model:turn.model,baseUrl:turn.baseUrl,context:turn.contextWindow});return {messages:turn.messages,text:'OK',status:'completed'};}});
+  },runTurn:async turn=>{if(prepareLocal)await turn.prepareLocalModel?.();runs.push({model:turn.model,baseUrl:turn.baseUrl,context:turn.contextWindow});return {messages:turn.messages,text:'OK',status:'completed'};}});
   return {host,states,runs,directory,setShow:value=>{show=value;},tags:()=>tags};
 }
 async function turn(f,model){let result;for await(const event of f.host.query({cwd:f.directory,prompt:'Hello',model}))if(event.type==='result')result=event;return result;}
@@ -107,4 +107,27 @@ test('mounting a cached model on an unreachable daemon does not unload a healthy
   reachable=true;
   assert.deepEqual(await host.localModelChange('mount','ollama/alpha'),{loaded:true});
   assert.deepEqual(writes,[['resident',0],['alpha',-1]]);
+});
+
+
+test('a missing optional engine model folder does not block other model discovery or turns',async t=>{
+  const runtime={withLocalInference:async fn=>fn(),colibriStatus:async()=>({running:false}),strataStatus:async()=>({running:false}),loadedMlxModel:()=>undefined};
+  const f=await fixture({runtime,prepareLocal:true});t.mock.method(os,'homedir',()=>f.directory);
+  const strata={key:'strata/fixture',provider:'strata',enabled:true,defaultContextWindow:8192,maxInputTokens:8192,maxOutputTokens:2048,availableContextWindows:[8192]};
+  const colibri={...strata,key:'colibri/fixture',provider:'colibri'};
+  let available=true;
+  f.host.modelManager={status:async()=>({}),context:(_key,_choices,fallback)=>fallback,requestedContext:()=>undefined,mlxModels:async()=>[],cloudCatalog:async()=>[],
+    strataModels:async()=>{if(!available)throw Object.assign(Error('Model drive is unavailable'),{code:'ENOENT'});return [strata];},colibriModels:async()=>[colibri]};
+  t.after(async()=>{await f.host.workspaceSearch.shutdown();await rm(f.directory,{recursive:true,force:true});});
+  assert.ok((await f.host.listModels(true)).some(model=>model.key===strata.key));
+  available=false;
+  const rows=await f.host.listModels(true);
+  assert.ok(rows.some(model=>model.key==='ollama/alpha'&&model.enabled));
+  assert.ok(rows.some(model=>model.key===colibri.key&&model.enabled));
+  assert.ok(!rows.some(model=>model.key===strata.key&&model.enabled));
+  assert.match(f.host.getModelDiscoveryWarning(),/Strata.*model folder/);
+  assert.equal((await turn(f,'ollama/alpha')).is_error,false);
+  available=true;
+  assert.ok((await f.host.listModels(true)).some(model=>model.key===strata.key&&model.enabled));
+  assert.equal(f.host.getModelDiscoveryWarning(),undefined);
 });
