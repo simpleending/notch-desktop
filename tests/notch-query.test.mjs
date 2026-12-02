@@ -55,6 +55,39 @@ test('interrupt cancels an outstanding approval and never executes the proposed 
   const events = []; for await (const event of query) events.push(event);
   assert.equal(acted, false); assert.equal(events.at(-1).terminal_reason, 'user_interrupted');
 });
+
+test('closing a task again still waits for the interrupted history save', async () => {
+  const f = fixture();
+  let turnReady, saveStarted, finishSave;
+  const running = new Promise(resolve => { turnReady = resolve; });
+  const saving = new Promise(resolve => { saveStarted = resolve; });
+  const saveGate = new Promise(resolve => { finishSave = resolve; });
+  const save = f.host.saveSession;
+  f.host.saveSession = async (...args) => {
+    if (f.saved.length) { saveStarted(); await saveGate; }
+    await save(...args);
+  };
+  const query = new NotchQuery(f.host, { cwd: process.cwd(), prompt: 'Make a change' }, { runTurn: async turn => {
+    await turn.onLifecycle('post-tool', { tool: 'write', result: 'Change saved' });
+    return new Promise((_, reject) => {
+      turn.signal.addEventListener('abort', () => reject(turn.signal.reason), { once: true });
+      turnReady();
+    });
+  } });
+  let first, second;
+  try {
+    await running;
+    first = query.close();
+    await saving;
+    let appCanQuit = false;
+    second = query.close().then(() => { appCanQuit = true; });
+    await Promise.resolve();
+    assert.equal(appCanQuit, false, 'App quit must not outrun a previous close still saving recovery history');
+    finishSave(); await Promise.all([first, second]);
+    assert.equal(query.ended, true);
+    assert.match(f.saved.at(-1).messages.at(-1).content, /Do not replay.*inspect current files/);
+  } finally { finishSave(); await Promise.all([first, second, query.task]); }
+});
 test('failure records completed actions for continuation and does not replay them', async () => {
   const f = fixture(); let calls = 0;
   const query = new NotchQuery(f.host, { cwd: process.cwd(), prompt: 'Fix' }, { runTurn: async turn => {

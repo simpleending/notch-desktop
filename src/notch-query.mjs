@@ -101,7 +101,12 @@ export class NotchQuery {
     active.controller.abort(new Error('Interrupted by user.'));
     await active.finished;
   }
-  async close() { if (this.closed) return; this.closed = true; await this.interrupt(); this.finish(); }
+  async close() {
+    // Other close paths (such as app quit) must still wait for an interrupted turn's save.
+    this.closed = true;
+    await this.interrupt();
+    this.finish();
+  }
   async return() { await this.close(); return { done: true, value: undefined }; }
   async rewindFiles(messageId, options = {}) {
     await this.ready;
