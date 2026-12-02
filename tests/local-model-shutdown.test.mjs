@@ -45,3 +45,26 @@ test('a lost unload acknowledgement succeeds only when the daemon confirms the m
  const f=fixture();const fetcher=async(url,init)=>{if(init?.body){const name=JSON.parse(init.body).model;f.models.delete(name);throw new DOMException('Late acknowledgement','TimeoutError');}return f.fetcher(url,init);};
  await createLocalModelLifecycle({...f,fetcher}).releaseAll();assert.equal(f.models.size,0);
 });
+
+test('confirmed quit upgrades an in-flight tray cleanup instead of leaving the host reusable',async t=>{
+ const f=fixture(),directory=await fs.mkdtemp(path.join(os.tmpdir(),'notch-host-quit-upgrade-'));
+ t.mock.method(os,'homedir',()=>directory);
+ let cloudBegan;const cloudStarted=new Promise(resolve=>cloudBegan=resolve);
+ const host=createHost(directory,{runtime:f.runtime,fetcher:f.fetcher,runTurn:async turn=>{
+   cloudBegan();await new Promise(resolve=>turn.signal.addEventListener('abort',resolve,{once:true}));throw turn.signal.reason;
+ }});
+ host.resolveModelChoice=()=> 'openrouter/fixture';host.modelManager={key:async()=> 'fixture-only',fallbacks:()=>[]};
+ const cloud=host.query({cwd:directory,sessionId:'cloud-on-quit',model:'openrouter/fixture',prompt:'Keep running in background'});await cloudStarted;
+ let began,finish,automationStops=0;
+ const started=new Promise(resolve=>began=resolve),gate=new Promise(resolve=>finish=resolve);
+ host.voice={shutdown:async()=>{began();await gate;}};
+ const stop=host.automations.shutdown.bind(host.automations);
+ host.automations.shutdown=()=>{automationStops++;stop();};
+ t.after(async()=>{finish();host.automations.shutdown();await cloud.close();await cloud.task;await host.workspaceSearch.shutdown();await fs.rm(directory,{recursive:true,force:true});});
+ const hidden=host.shutdownLocalModels(false);await started;assert.equal(cloud.closed,false,'Tray cleanup must leave a cloud turn running.');
+ const quitting=host.shutdownLocalModels();assert.equal(hidden,quitting);finish();
+ await Promise.all([hidden,quitting]);await cloud.task;assert.equal(cloud.closed,true,'Confirmed quit must also close the cloud turn.');
+ assert.equal(automationStops,1,'Confirmed quit must stop background automations even if tray cleanup was already running.');
+ assert.equal(host.localModelBusy(),true,'Permanent quit must not reopen the model lifecycle after temporary cleanup.');
+ await assert.rejects(host.localModelChange('mount','ollama/a'),/shutting down/);
+});
