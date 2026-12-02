@@ -22,7 +22,7 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
   let workspaceMode = 'shared';
   const hub=createHubCatalog(directory,{fetcher});
   let cached, pending, job, keyLoadError, installedMlx = [];
-  let contextWrite=Promise.resolve();
+  let contextWrite=Promise.resolve(), closing=false;
   let persistent = false;
   const secure = () => persistent;
   const ready = (async () => {
@@ -44,6 +44,10 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
     if (!secure()) return;
     const values = await Promise.all([...keys].map(async ([provider,key])=>[provider,(await safeStorage.encryptStringAsync(key)).toString('base64')]));
     await atomic(keyFile, Object.fromEntries(values));
+  }
+  function assertDownloadAvailable() {
+    if(closing)throw new Error('Notch is closing.');
+    if(job?.public.state==='running')throw new Error('A model download is already running.');
   }
   const service = {
     async getWorkspaceMode() { await ready; return workspaceMode; },
@@ -96,11 +100,11 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
       if(!['catalog','setup','install','unload','directory'].includes(action))throw new Error('Choose a supported Strata action.');
       if(action==='catalog')return {...await strata.strataCatalog(await detectHardware(true)),...await strata.strataStatus()};
       if(action==='unload'){await strata.stopStrata();return service.strata('catalog');}
-      if(job?.public.state==='running')throw new Error('A model download is already running.');
+      assertDownloadAvailable();
       if(action==='directory'){
         const directory=value===undefined?await chooseModelDirectory?.():value;
         if(directory)await withInference(async()=>{
-          if(job?.public.state==='running')throw new Error('A model download is already running.');
+          assertDownloadAvailable();
           await strata.setStrataDirectory(directory);
         });
         return service.strata('catalog');
@@ -108,7 +112,7 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
       if(action==='install'&&(typeof value!=='string'||!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(value)))throw new Error('Choose a Strata catalog model.');
       const controller=new AbortController();job={controller,public:{id:randomUUID(),repo:action==='setup'?'Strata engine':value,runner:'strata',state:'running',message:'Preparing experimental Strata…'}};
       const current=job,output=text=>{current.public.message=text.replace(/\x1b\[[0-9;]*m/g,'').trim().slice(-500);};
-      void (async()=>{
+      current.finished=(async()=>{
         if(action==='setup')await strata.prepareStrata(controller.signal,output);
         else await strata.installStrata(value,await detectHardware(true),controller.signal,output);
         controller.signal.throwIfAborted();
@@ -131,13 +135,13 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
         return {...status,...compatibility,models:status.installed?await colibri.colibriCatalog():[]};
       }
       if (action==='unload') { await colibri.stopColibri(); return service.colibri('catalog'); }
-      if (job?.public.state==='running') throw new Error('A model download is already running.');
+      assertDownloadAvailable();
       if(action==='backend' || action==='benchmark') { await colibri.setColibriPreference(action==='backend'?'backend':'benchmarkEnabled',model); return service.colibri('catalog'); }
       if (action==='install' && (typeof model!=='string' || !/^[a-z0-9-]{1,80}$/.test(model))) throw new Error('Choose a Colibri catalog model.');
       const controller=new AbortController();
       job={controller,public:{id:randomUUID(),repo:action==='setup'?'Colibri engine':model,runner:'colibri',state:'running',message:action==='setup'?'Preparing Colibri…':'Preparing resumable model download…'}};
       const current=job,output=text=>{const line=text.replace(/\x1b\[[0-9;]*m/g,'').trim().split(/[\r\n]+/).filter(Boolean).at(-1);if(line)current.public.message=line.replace(/(?:sk-or-|hf_)[\w-]+/g,'[redacted]').slice(-500);};
-      void (async()=>{
+      current.finished=(async()=>{
         if(action==='setup')await colibri.prepareColibri(controller.signal,output);
         else if(action==='validate'){await colibri.prepareColibri(controller.signal,output);await colibri.validateColibri(undefined,controller.signal,output);await colibri.stopColibri();}
         else await colibri.installColibri(model,{signal:controller.signal,token:keys.get('huggingface'),output,unloadAfterValidation:true});
@@ -174,22 +178,27 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
     },
     async hubCatalog(runner, options={}) { await ready; if (runner !== undefined && !['ollama','mlx'].includes(runner)) throw new Error('Choose Ollama or MLX.'); if(!options || typeof options!=='object' || Array.isArray(options) || Object.keys(options).some(key=>!['query','page','force'].includes(key)))throw new Error('Invalid model search.'); return (recommendModels || (args=>hub.list(args)))({ ...options,runner,token:keys.get('huggingface') }); },
     async startInstall(repo, runner) {
-      await ready; if (job?.public.state==='running') throw new Error('A model download is already running.');
+      await ready; assertDownloadAvailable();
       const row=recommendModels?(await service.hubCatalog(runner)).models.find(row=>row.repo===repo):await hub.selected(repo,runner,keys.get('huggingface'));
       if (!row) throw new Error('Choose a compatible model from the catalog.');
+      assertDownloadAvailable();
       const cwd = path.join(directory,'model-installs'); await fs.mkdir(cwd,{recursive:true});
-      if (job?.public.state==='running') throw new Error('A model download is already running.');
+      assertDownloadAvailable();
       const controller = new AbortController(); job = { controller, public: { id: randomUUID(), repo, runner, state: 'running', message: 'Preparing download…' } }; const current = job;
-      void install(repo,runner,{ cwd, signal: controller.signal, env: keys.has('huggingface') ? { HF_TOKEN: keys.get('huggingface') } : {}, onOutput: ({text})=>{
-        const line=text.replace(/\x1b\[[0-9;]*m/g,'').trim().split(/[\r\n]+/).filter(Boolean).at(-1);if(!line)return;
-        current.public.message=line.replace(/(?:sk-or-|hf_)[\w-]+/g,'[redacted]').slice(-500);
-        const percent=line.match(/^(\d{1,3})% - /);current.public.percent=percent?Math.min(100,Number(percent[1])):undefined;
-      } })
-        .then(async()=>{controller.signal.throwIfAborted();if(runner==='mlx'){installedMlx=[...installedMlx.filter(item=>item.repo!==repo),{repo,bytes:row.bytes,...(Number.isSafeInteger(row.contextLength) && row.contextLength>=2048 ? {contextLength:row.contextLength} : {})}];await atomic(mlxFile,installedMlx);}current.public.state='complete';current.public.message='Downloaded. Open Installed to select this model. Memory is checked when loading.';})
-        .catch(error=>{current.public.state=controller.signal.aborted?'cancelled':'failed';current.public.message=controller.signal.aborted?'Download cancelled; cached files are retained.':String(error.message).replace(/(?:sk-or-|hf_)[\w-]+/g,'[redacted]').slice(-500);});
+      current.finished = (async()=>{
+        await install(repo,runner,{ cwd, signal: controller.signal, env: keys.has('huggingface') ? { HF_TOKEN: keys.get('huggingface') } : {}, onOutput: ({text})=>{
+          const line=text.replace(/\x1b\[[0-9;]*m/g,'').trim().split(/[\r\n]+/).filter(Boolean).at(-1);if(!line)return;
+          current.public.message=line.replace(/(?:sk-or-|hf_)[\w-]+/g,'[redacted]').slice(-500);
+          const percent=line.match(/^(\d{1,3})% - /);current.public.percent=percent?Math.min(100,Number(percent[1])):undefined;
+        } });
+        controller.signal.throwIfAborted();
+        if(runner==='mlx'){installedMlx=[...installedMlx.filter(item=>item.repo!==repo),{repo,bytes:row.bytes,...(Number.isSafeInteger(row.contextLength) && row.contextLength>=2048 ? {contextLength:row.contextLength} : {})}];await atomic(mlxFile,installedMlx);}
+        current.public.state='complete';current.public.message='Downloaded. Open Installed to select this model. Memory is checked when loading.';
+      })().catch(error=>{current.public.state=controller.signal.aborted?'cancelled':'failed';current.public.message=controller.signal.aborted?'Download cancelled; cached files are retained.':String(error.message).replace(/(?:sk-or-|hf_)[\w-]+/g,'[redacted]').slice(-500);});
       return service.status();
     },
     async cancelInstall() { job?.controller.abort(); return service.status(); },
+    shutdown() { closing=true; if(job?.public.state==='running')job.controller.abort(new Error('Notch is closing.')); return job?.finished; },
   };
   return service;
 }

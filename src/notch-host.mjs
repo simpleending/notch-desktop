@@ -37,7 +37,11 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
   const queries = new Map();
   const rewinding = new Set();
   let lifecycle;
-  let localShutdown,permanentShutdown=false;
+  let localShutdown,permanentShutdown=false,modelDownloadsClosed;
+  function stopModelDownloads() {
+    if(host.modelManager?.shutdown)modelDownloadsClosed??=Promise.allSettled([host.modelManager.shutdown()]);
+    return modelDownloadsClosed;
+  }
   const assertModelVerified=key=>{if(unverifiedModels.has(key))throw new Error('Could not verify the local model. Start Ollama or refresh to retry.');};
   const host = {
     knowledge: createKnowledge(dataDirectory),
@@ -53,7 +57,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
     localModelBusy: () => lifecycle.busy,
     async localModelChange(action,key) { return lifecycle.change(action,key); },
     shutdownLocalModels(permanent=true) {
-      if(permanent&&!permanentShutdown){permanentShutdown=true;host.automations.shutdown();}
+      if(permanent&&!permanentShutdown){permanentShutdown=true;host.automations.shutdown();stopModelDownloads();}
       if(localShutdown)return localShutdown;
       localShutdown=(async()=>{
         try {
@@ -64,8 +68,10 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
             // A confirmed quit can arrive while close-to-tray is still releasing models.
             // Finish that pass, then close cloud queries and permanently seal the lifecycle.
             finalPass=permanentShutdown;
+            const downloads=finalPass?stopModelDownloads():undefined;
             const queriesClosed=await Promise.allSettled([...queries.values()].filter(query=>finalPass||!query.model?.startsWith('openrouter/')).map(query=>query.close()));
             const released=await Promise.allSettled([lifecycle.releaseAll(finalPass),host.voice?.shutdown()]);
+            if(downloads)released.push(...await downloads);
             failures.push(...[...queriesClosed,...released].filter(row=>row.status==='rejected').map(row=>row.reason));
           } while(!finalPass&&permanentShutdown);
           if(failures.length)throw new AggregateError(failures,'Local model shutdown did not complete.');
