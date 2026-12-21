@@ -302,6 +302,14 @@ test('phone and computer tasks can be renamed and archived from the phone', asyn
 test('phone tasks keep their own model, and dictation stays on this computer', async () => {
   let seenModel;
   const { root, project, host, phone } = await boot(async turn => { seenModel = turn.model; return { status: 'completed', text: 'done', messages: turn.messages, iterations: 1 }; });
+  // The phone acknowledges the prompt before the session write finishes.
+  const query = host.query.bind(host);
+  let sessionWrite;
+  host.query = request => {
+    const active = query(request);
+    sessionWrite = active.task;
+    return active;
+  };
   host.getCachedModels = () => [{ key: 'ollama/fixture', enabled: true, displayName: 'Local model', provider: 'ollama' }, { key: 'ollama/other', enabled: true, displayName: 'Other local', provider: 'ollama' }, { key: 'openrouter/lab/coder', enabled: true, displayName: 'Cloud coder', provider: 'openrouter' }];
   host.modelManager = { getWorkspaceMode: async () => 'isolated' };
   host.voice = { status: async () => ({ ready: true, stt: { name: 'Cactus Whistle' } }), transcribe: async pcm => pcm.length > 1000 ? 'lights off' : '' };
@@ -325,5 +333,10 @@ test('phone tasks keep their own model, and dictation stays on this computer', a
     assert.equal((await speech.json()).text, 'lights off');
     const page = await (await fetch(`${origin}/phone.js`)).text();
     assert.match(page, /TASKS/); assert.match(page, /MODEL/); assert.match(page, /ACCESS/); assert.match(page, /VOICE/);
-  } finally { await phone.close(); await fs.rm(root, { recursive: true, force: true }); await fs.rm(project, { recursive: true, force: true }); }
+  } finally {
+    await phone.close();
+    await sessionWrite;
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await fs.rm(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
