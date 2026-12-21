@@ -16,13 +16,13 @@ import {
   selectModel,
   withSharedWorker,
   withTaskWorkspace
-} from "./chunk-ZBH5FS65.js";
+} from "./chunk-BRO6UKUI.js";
 import {
   getConfigDir,
   isByokRef,
   ollamaContextLength,
   parseByokRef
-} from "./chunk-QCUOEX4F.js";
+} from "./chunk-AOW5NHTT.js";
 import {
   Rollout
 } from "./chunk-S5MWOFHZ.js";
@@ -65,7 +65,7 @@ import {
   startColibri,
   stopColibri,
   validateColibri
-} from "./chunk-XN4HRW4L.js";
+} from "./chunk-HH2P45EV.js";
 import "./chunk-S2VC66HG.js";
 import {
   executionContext,
@@ -6368,7 +6368,7 @@ async function runAgentLoopInternal(messages, config) {
   const outputLimit = config.maxOutputTokens ?? (/^(?:ollama(?:-anthropic)?|mlx|colibri|strata)\//.test(config.modelId ?? "") ? 16384 : void 0);
   const colibriModelId = config.colibriModelId ?? (/^colibri[/:]/.test(config.modelId ?? "") ? config.modelId.slice(8) : void 0);
   if (colibriModelId) {
-    const { startColibri: startColibri2, colibriStatus: colibriStatus2 } = await import("./colibri-YP5J4TPQ.js");
+    const { startColibri: startColibri2, colibriStatus: colibriStatus2 } = await import("./colibri-TW5AZ4JI.js");
     const automatic = config.colibriAutoContext ?? config.contextWindow === void 0;
     const useful = [8192, 12288, 16384, 32768, 65536, 131072, 262144].find((value) => {
       try {
@@ -6381,7 +6381,7 @@ async function runAgentLoopInternal(messages, config) {
     if (!automatic) contextBudget(contextWindow, overhead, outputLimit);
     await startColibri2(colibriModelId, automatic ? void 0 : config.contextWindow, config.toolContext.abortSignal, config.toolContext.log, useful);
     contextWindow = (await colibriStatus2()).contextWindow;
-    const { resolveByokModel } = await import("./byok-JVNIA2NZ.js");
+    const { resolveByokModel } = await import("./byok-5WHANB55.js");
     config.model = resolveByokModel({ provider: "colibri", model: colibriModelId, contextWindow }).model;
   }
   const strataId = config.strataModelId ?? (/^strata[/:]/.test(config.modelId ?? "") ? config.modelId.slice(7) : void 0);
@@ -6398,7 +6398,7 @@ async function runAgentLoopInternal(messages, config) {
     if (!useful) throw new Error("Instructions and tools exceed the Strata context limit.");
     const ready = await startStrata2(strataId, automatic ? void 0 : config.contextWindow, config.toolContext.abortSignal, useful);
     contextWindow = ready.contextWindow;
-    const { resolveByokModel } = await import("./byok-JVNIA2NZ.js");
+    const { resolveByokModel } = await import("./byok-5WHANB55.js");
     config.model = resolveByokModel({ provider: "strata", model: strataId, contextWindow }).model;
   }
   const fittedContext = fitContextWindow(contextWindow, overhead, outputLimit, config.contextWindows);

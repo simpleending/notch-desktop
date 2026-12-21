@@ -12,11 +12,70 @@ import {
   acquireLease
 } from "./chunk-SWZ3JTKY.js";
 
+// vendor/notch-cli/src/providers/colibri-validation.ts
+import { randomUUID } from "crypto";
+async function withVerifiedColibri(baseUrl, signal, stop, save, request = fetch) {
+  const deadline = (ms) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+  try {
+    signal?.throwIfAborted();
+    const response = await request(baseUrl + "/models", { signal: deadline(3e3) });
+    if (!response.ok) throw new Error("Colibri model list failed (HTTP " + response.status + "). Try loading the model again.");
+    const inventory = await response.json();
+    const model = inventory?.data?.[0]?.id;
+    if (typeof model !== "string" || !model.trim()) {
+      throw new Error("Colibri reported no loaded model. Try loading the model again.");
+    }
+    const tools = [{ type: "function", function: {
+      name: "notch_setup_probe",
+      description: "A harmless setup check.",
+      parameters: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false }
+    } }];
+    const post = async (messages) => {
+      signal?.throwIfAborted();
+      const reply = await request(baseUrl + "/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: deadline(6e5),
+        body: JSON.stringify({ model, messages, tools, stream: false, max_tokens: 128, temperature: 0 })
+      });
+      if (!reply.ok) throw new Error("Colibri tool validation failed (HTTP " + reply.status + ").");
+      return (await reply.json())?.choices?.[0]?.message;
+    };
+    const user = { role: "user", content: "Call notch_setup_probe with ok=true. Do not answer with text." };
+    const message = await post([user]);
+    const call = Array.isArray(message?.tool_calls) && message.tool_calls.length === 1 ? message.tool_calls[0] : null;
+    let valid = false;
+    if (typeof call?.id === "string" && call.id.trim() && call.function?.name === "notch_setup_probe") {
+      try {
+        valid = JSON.parse(call.function.arguments)?.ok === true;
+      } catch {
+      }
+    }
+    if (!valid) throw new Error("Colibri did not produce a valid tool call. Previous model selection is unchanged.");
+    const receipt = "NOTCH_" + randomUUID().replaceAll("-", "").slice(0, 12);
+    const second = await post([
+      user,
+      message,
+      { role: "tool", tool_call_id: call.id, content: receipt },
+      { role: "user", content: "Reply with only the receipt from the tool result. Do not call another tool." }
+    ]);
+    if (typeof second?.content !== "string" || ![receipt, JSON.stringify(receipt)].includes(second.content.trim())) {
+      throw new Error("Colibri did not read the tool result correctly. Previous selection is unchanged.");
+    }
+    signal?.throwIfAborted();
+    return await save(model);
+  } catch (error) {
+    await stop().catch(() => {
+    });
+    throw error;
+  }
+}
+
 // vendor/notch-cli/src/providers/colibri.ts
 import os from "os";
 import path from "path";
 import { access, mkdir, readFile, writeFile, rename, unlink, realpath, stat, readdir, mkdtemp, cp, rm } from "fs/promises";
-import { createHash, randomUUID } from "crypto";
+import { createHash, randomUUID as randomUUID2 } from "crypto";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 
@@ -205,7 +264,7 @@ async function json(file) {
 }
 async function atomic(file, value) {
   await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID()}.tmp`;
+  const temp = `${file}.${randomUUID2()}.tmp`;
   try {
     await writeFile(temp, JSON.stringify(value), { mode: 384, flag: "wx", flush: true });
     await rename(temp, file);
@@ -662,38 +721,13 @@ async function startColibri(modelId, contextWindow, signal, output = () => {
 async function validateColibri(contextWindow, signal, output) {
   return withLocalInference(async () => {
     await startColibri(void 0, contextWindow, signal, output);
-    const launchConfig = await json(setupFile());
-    const effectiveContext = Number(launchConfig.args[launchConfig.args.indexOf("--ctx") + 1]);
-    const inventory = await (await fetch(`${COLIBRI_URL}/models`, { signal: AbortSignal.timeout(3e3) })).json();
-    const modelId = inventory.data[0].id;
-    const post = async (messages, tools) => {
-      const response = await fetch(`${COLIBRI_URL}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6e5)]) : AbortSignal.timeout(6e5),
-        body: JSON.stringify({ model: modelId, messages, tools, stream: false, max_tokens: 128, temperature: 0 })
-      });
-      if (!response.ok) throw new Error(`Colibri tool validation failed (HTTP ${response.status}): ${(await response.text()).slice(0, 300)}`);
-      return response.json();
-    };
-    try {
-      const tools = [{ type: "function", function: { name: "notch_setup_probe", description: "A harmless setup check.", parameters: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false } } }];
-      const user = { role: "user", content: "Call notch_setup_probe with ok=true. Do not answer with text." };
-      const first = await post([user], tools);
-      const message = first.choices?.[0]?.message;
-      const call = message?.tool_calls?.find((row) => row.function?.name === "notch_setup_probe");
-      if (!call || JSON.parse(call.function.arguments)?.ok !== true) throw new Error("Colibri did not produce a valid tool call; previous model selection is unchanged.");
-      const receipt = `NOTCH_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-      const second = await post([user, message, { role: "tool", tool_call_id: call.id, content: receipt }, { role: "user", content: "Reply with only the receipt from the tool result. Do not call another tool." }], tools);
-      if (![receipt, JSON.stringify(receipt)].includes(second.choices?.[0]?.message?.content?.trim())) throw new Error("Colibri did not read the tool result correctly; previous selection is unchanged.");
+    return withVerifiedColibri(COLIBRI_URL, signal, stopInternal, async (modelId) => {
+      const launchConfig = await json(setupFile());
+      const effectiveContext = Number(launchConfig.args[launchConfig.args.indexOf("--ctx") + 1]);
       const cfg = await json(setupFile());
       await atomic(receiptFile(), { version: COLIBRI_VERSION, modelDir: cfg.model_dir, modelId, contextWindow: effectiveContext });
       return { modelId, contextWindow: effectiveContext, baseUrl: COLIBRI_URL };
-    } catch (error) {
-      await stopInternal().catch(() => {
-      });
-      throw error;
-    }
+    });
   }, signal);
 }
 async function colibriModels(_hardware) {
