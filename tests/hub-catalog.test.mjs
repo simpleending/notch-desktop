@@ -102,3 +102,14 @@ test('default Hub browsing includes chat conversions instead of restricting name
   }});
   assert.equal((await catalog.list()).models.length,2);
 });
+
+test('partial Hub metadata and a failed inspection leave the verified models available', async () => {
+  const catalog=createHubCatalog(await directory(),{
+    hardware:async()=>device,
+    fetcher:async()=>response([row('lab/broken',{siblings:[null]}),row('lab/ok'),row('lab/unavailable')]),
+    inspect:async(repo,runner)=>{if(repo==='lab/unavailable')throw Error('offline');return inspect(repo,runner);},
+  });
+  const result=await catalog.list({query:'lab'});
+  assert.deepEqual(result.models.map(model=>model.repo),['lab/ok']);
+  assert.match(result.warning,/omitted/);
+});

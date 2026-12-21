@@ -53,7 +53,7 @@ export function createHubCatalog(directory,{fetcher=fetch,inspect=inspectHubMode
           const response=await fetcher(address,{headers:token?{Authorization:`Bearer ${token}`}:{},redirect:'error',signal:AbortSignal.timeout(15000)});
           if(!response.ok)throw new Error(`Hugging Face search failed (HTTP ${response.status}). Retry shortly.`);
           const body=await response.json();if(!Array.isArray(body)||body.length>40)throw new Error('Hugging Face returned an invalid model list.');
-          const repos=[...new Set(body.filter(row=>validRepo(row?.id)&&!row.private&&!row.disabled&&!row.gated && (!row.pipeline_tag || ['text-generation','image-text-to-text'].includes(row.pipeline_tag)) && row.siblings?.some(weight=>runner==='mlx'?/\.safetensors$/i.test(weight.rfilename):/Q4_K_M(?:-\d+-of-\d+)?\.gguf$/i.test(weight.rfilename)&&!/mmproj/i.test(weight.rfilename))).map(row=>row.id))];
+          const repos=[...new Set(body.filter(row=>validRepo(row?.id)&&!row.private&&!row.disabled&&!row.gated && (!row.pipeline_tag || ['text-generation','image-text-to-text'].includes(row.pipeline_tag)) && Array.isArray(row.siblings) && row.siblings.some(weight=>typeof weight?.rfilename==='string' && (runner==='mlx'?/\.safetensors$/i.test(weight.rfilename):/Q4_K_M(?:-\d+-of-\d+)?\.gguf$/i.test(weight.rfilename)&&!/mmproj/i.test(weight.rfilename)))).map(row=>row.id))];
           const value={at:Date.now(),repos,next:nextUrl(response.headers.get('link'))};cache.set(key,value);
           while(cache.size>32)cache.delete(cache.keys().next().value);await save();return value;
         })().finally(()=>pending.delete(key)));
@@ -61,6 +61,7 @@ export function createHubCatalog(directory,{fetcher=fetch,inspect=inspectHubMode
       }
       const models=(await inspectRows(entry.repos,runner,token,AbortSignal.timeout(20000))).map(row=>({...row,...modelFit(row,device)})).sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0)||a.repo.localeCompare(b.repo));
       if(entry.repos.length && !models.length)throw new Error('Model weights could not be verified. Retry the search shortly.');
+      if(models.length<entry.repos.length)warning=[warning,'Some repositories could not be verified and were omitted.'].filter(Boolean).join(' ');
       return {hardware:device,runner,query,page,models,nextPage:entry.next?page+1:null,warning};
     },
     async selected(repo,runner,token) {
