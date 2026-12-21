@@ -1,5 +1,12 @@
+// Respect OS shortcuts, text selection and active IME candidate lists in both
+// native and React keyboard events.
+function reservedKey(event) {
+  return event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+    event.shiftKey || event.isComposing || event.nativeEvent?.isComposing;
+}
+
 export function focusModelOption(event, list) {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(event.key) || event.ctrlKey || event.metaKey || event.altKey || !list || list.hidden) return;
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(event.key) || reservedKey(event) || !list || list.hidden) return;
   if (['Home', 'End'].includes(event.key) && ['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) return;
   const rows = [...list.querySelectorAll('[role=option]:not(:disabled)')];
   if (!rows.length) return;
@@ -22,7 +29,7 @@ export function syncModelOptions(list) {
 }
 
 export function focusModelTab(event) {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  if (reservedKey(event) || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const tabs = [...event.currentTarget.parentElement.querySelectorAll('[role=tab]:not(:disabled)')];
   const index = tabs.indexOf(event.currentTarget);
   if (index < 0) return;
