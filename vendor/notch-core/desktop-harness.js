@@ -5340,6 +5340,7 @@ import { generateText as generateText3 } from "ai";
 
 // vendor/notch-cli/src/agent/context-budget.ts
 function estimateTextTokens(text2) {
+  if (!/[^\x00-\x7F]/.test(text2)) return Math.ceil(text2.length / 3);
   let nonAscii = 0;
   for (const char of text2) if (char.charCodeAt(0) > 127) nonAscii++;
   return Math.ceil((text2.length - nonAscii) / 3 + nonAscii);
@@ -5372,6 +5373,64 @@ function fitContextWindow(window, overhead, outputLimit, choices = [], historyTo
 import { createHash as createHash2 } from "crypto";
 function estimateTokens(messages) {
   return estimateTextTokens(messages.map((message) => JSON.stringify(message)).join("\n"));
+}
+function isLocalContext(id) {
+  return /^(?:ollama(?:-anthropic)?|mlx|strata|colibri)\//.test(id ?? "");
+}
+function projectLocalHistory(messages, limit) {
+  let stop = messages.length - 1;
+  while (stop >= 0 && messages[stop].role !== "user") stop--;
+  if (stop < 1 || limit < 1) return;
+  const newest = /* @__PURE__ */ new Map();
+  let previewable = false;
+  function project(input, preview2) {
+    let result;
+    for (let i = stop - 1; i >= 0; i--) {
+      const message = input[i];
+      if (message.role !== "tool") continue;
+      let changed = false;
+      const content = message.content.map((part) => {
+        if (part.type !== "tool-result" || !["read", "grep", "glob"].includes(part.toolName)) return part;
+        const out = part.output;
+        if (out.type !== "text" && out.type !== "json") return part;
+        const value = out.value;
+        const record = typeof value === "object" && value && "content" in value ? value : void 0;
+        if (record?.isError || record?.error) return part;
+        const text2 = record ? record.content : value;
+        if (typeof text2 !== "string" || text2.length < 512) return part;
+        let replacement;
+        if (preview2) {
+          if (text2.length <= 1600) return part;
+          const head = text2.slice(0, 480).replace(/[\uD800-\uDBFF]$/, "");
+          const tail = text2.slice(-320).replace(/^[\uDC00-\uDFFF]/, "");
+          replacement = head + "\n[Earlier output abbreviated. Read again for detail.]\n" + tail;
+        } else {
+          previewable ||= text2.length > 1600;
+          let copies = newest.get(part.toolName);
+          if (!copies) newest.set(part.toolName, copies = /* @__PURE__ */ new Map());
+          const id = copies.get(text2);
+          if (!id) {
+            copies.set(text2, part.toolCallId);
+            return part;
+          }
+          replacement = "[Same output as " + part.toolName + " call " + id + "]";
+        }
+        changed = true;
+        const next = record ? { ...record, content: replacement } : replacement;
+        return { ...part, output: { ...out, value: next } };
+      });
+      if (changed) {
+        result ??= input.slice();
+        result[i] = { ...message, content };
+      }
+    }
+    return result;
+  }
+  const folded = project(messages, false);
+  if (folded && estimateTokens(folded) <= limit) return folded;
+  if (!previewable) return;
+  const preview = project(folded ?? messages, true);
+  if (preview && estimateTokens(preview) <= limit) return preview;
 }
 var InMemoryArtifactStore = class {
   map = /* @__PURE__ */ new Map();
@@ -6410,9 +6469,27 @@ async function runAgentLoopInternal(messages, config) {
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory;
+  const local = isLocalContext(config.modelId);
+  const clearOldTools = () => {
+    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
+    if (mc.cleared > 0) {
+      history = mc.messages;
+      config.onMicrocompact?.(mc.cleared, mc.savedChars);
+    }
+  };
   const compact = async () => {
-    const estimated = estimateTokens(history);
+    let estimated = estimateTokens(history);
     if (estimated * tokenRatio < budget.compactAt) return;
+    if (local) {
+      config.toolContext.abortSignal?.throwIfAborted();
+      const request = projectLocalHistory(history, Math.floor(budget.compactAt / tokenRatio));
+      if (request) return request;
+      if (history.length > 50) {
+        clearOldTools();
+        estimated = estimateTokens(history);
+        if (estimated * tokenRatio < budget.compactAt) return;
+      }
+    }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;
       const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated * tokenRatio);
@@ -6444,7 +6521,7 @@ async function runAgentLoopInternal(messages, config) {
     lastCompactedHistory = JSON.stringify(history);
     await config.toolContext.runHook?.("post-compact", { messageCount: history.length });
   };
-  await compact();
+  let firstRequest = await compact();
   if (correctionCfg.intentGate && toolNames.length > 0) {
     const lastUserMsg = [...history].reverse().find((m) => m.role === "user");
     const userText = typeof lastUserMsg?.content === "string" ? lastUserMsg.content : "";
@@ -6455,11 +6532,7 @@ async function runAgentLoopInternal(messages, config) {
   while (iterations < maxIter) {
     config.toolContext.abortSignal?.throwIfAborted();
     iterations++;
-    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
-    if (mc.cleared > 0) {
-      history = mc.messages;
-      config.onMicrocompact?.(mc.cleared, mc.savedChars);
-    }
+    if (!local) clearOldTools();
     if (webOnlyTurn && guard.hasFetchedSource && estimateTokens(history) * tokenRatio >= budget.compactAt) finishResearch = true;
     if (finishResearch) guard.closeWebResearch();
     const activeTools = toolNames.filter((name) => guard.webToolAvailable(name));
@@ -6471,10 +6544,10 @@ async function runAgentLoopInternal(messages, config) {
       overhead = estimateTextTokens(instructions + JSON.stringify(toolSchemas.filter((tool3) => activeTools.includes(tool3.name)))) + 256;
       budget = contextBudget(contextWindow, overhead, outputLimit);
     }
-    await compact();
-    let modelMessages = history;
+    let modelMessages = firstRequest ?? await compact() ?? history;
+    firstRequest = void 0;
     if (finishResearch && webOnlyTurn && sourceLinks.length) {
-      const prior = history.slice(0, safeTailStart(history, 0) + 1);
+      const prior = modelMessages.slice(0, safeTailStart(modelMessages, 0) + 1);
       const space = Math.max(0, Math.floor(budget.history / tokenRatio) - estimateTokens(prior) - 180);
       const evidence = guard.webEvidence(Math.min(6500, space * 2));
       modelMessages = [...prior, { role: "user", content: [
@@ -6580,7 +6653,7 @@ async function runAgentLoopInternal(messages, config) {
           overhead = Math.min(overhead, streamUsage.promptTokens + 256);
           budget = contextBudget(contextWindow, overhead, outputLimit);
         }
-        tokenRatio = Math.max(1, Math.min(4, (streamUsage.promptTokens - overhead) / Math.max(1, estimateTokens(history))));
+        tokenRatio = Math.max(1, Math.min(4, (streamUsage.promptTokens - overhead) / Math.max(1, estimateTokens(modelMessages))));
         config.onUsage?.({ inputTokens: streamUsage.promptTokens, outputTokens: streamUsage.completionTokens, contextWindow });
       }
       void recordShadowUsage(

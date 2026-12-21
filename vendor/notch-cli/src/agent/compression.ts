@@ -23,6 +23,75 @@ export function estimateTokens(messages: ModelMessage[]): number {
   return estimateTextTokens(messages.map(message => JSON.stringify(message)).join("\n"));
 }
 
+// Only local model IDs are eligible. Nothing here decides whether a provider
+// is reachable or which context sizes its runtime can actually allocate.
+export function isLocalContext(id?: string): boolean {
+  return /^(?:ollama(?:-anthropic)?|mlx|strata|colibri)\//.test(id ?? '');
+}
+
+/**
+ * Try a smaller request without changing the transcript. Keep every turn and
+ * call ID. First fold identical successful reads into the newest copy. Only
+ * when those copies still don't fit, preview older re-readable outputs.
+ * An undefined result delegates to the normal context/summary policy.
+ */
+export function projectLocalHistory(messages: ModelMessage[], limit: number): ModelMessage[] | undefined {
+  let stop = messages.length - 1;
+  while (stop >= 0 && messages[stop]!.role !== 'user') stop--;
+  if (stop < 1 || limit < 1) return;
+  const newest = new Map<string, Map<string, string>>();
+  let previewable = false;
+  function project(input: ModelMessage[], preview: boolean) {
+    let result: ModelMessage[] | undefined;
+    for (let i = stop - 1; i >= 0; i--) {
+      const message = input[i]!;
+      if (message.role !== 'tool') continue;
+      let changed = false;
+      const content = message.content.map(part => {
+        if (part.type !== 'tool-result' || !['read', 'grep', 'glob'].includes(part.toolName)) return part;
+        const out = part.output;
+        if (out.type !== 'text' && out.type !== 'json') return part;
+        const value = out.value;
+        const record = typeof value === 'object' && value && 'content' in value ? value : undefined;
+        if (record?.isError || record?.error) return part;
+        const text = record ? record.content : value;
+        if (typeof text !== 'string' || text.length < 512) return part;
+        let replacement: string;
+        if (preview) {
+          if (text.length <= 1600) return part;
+          const head = text.slice(0, 480).replace(/[\uD800-\uDBFF]$/, '');
+          const tail = text.slice(-320).replace(/^[\uDC00-\uDFFF]/, '');
+          replacement = head + '\n[Earlier output abbreviated. Read again for detail.]\n' + tail;
+        } else {
+          previewable ||= text.length > 1600;
+          let copies = newest.get(part.toolName);
+          if (!copies) newest.set(part.toolName, copies = new Map());
+          const id = copies.get(text);
+          if (!id) {
+            copies.set(text, part.toolCallId);
+            return part;
+          }
+          replacement = '[Same output as ' + part.toolName + ' call ' + id + ']';
+        }
+        changed = true;
+        const next = record ? { ...record, content: replacement } : replacement;
+        return { ...part, output: { ...out, value: next } as typeof out };
+      });
+      if (changed) {
+        result ??= input.slice();
+        result[i] = { ...message, content };
+      }
+    }
+    return result;
+  }
+  const folded = project(messages, false);
+  if (folded && estimateTokens(folded) <= limit) return folded;
+  if (!previewable) return;
+  const preview = project(folded ?? messages, true);
+  if (preview && estimateTokens(preview) <= limit) return preview;
+}
+
+
 // ---------------------------------------------------------------------------
 // Artifact store — backs Budget Reduction & Context Collapse
 // ---------------------------------------------------------------------------

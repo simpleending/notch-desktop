@@ -18,7 +18,7 @@ import { streamText, type ModelMessage, type LanguageModel, type ToolModelMessag
 import { promises as fs } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { buildToolMap, type ToolContext } from '../tools/index.js';
-import { autoCompress, estimateTokens, safeTailStart } from './compression.js';
+import { isLocalContext, projectLocalHistory, autoCompress, estimateTokens, safeTailStart } from './compression.js';
 import { contextBudget, estimateTextTokens, fitContextWindow } from './context-budget.js';
 import { loadProjectInstructions } from '../context/project-instructions.js';
 import { formatMemoriesForPrompt } from '../memory/index.js';
@@ -225,9 +225,28 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory: string | undefined;
+  const local = isLocalContext(config.modelId);
+  const clearOldTools = () => {
+    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
+    if (mc.cleared > 0) {
+      history = mc.messages;
+      config.onMicrocompact?.(mc.cleared, mc.savedChars);
+    }
+  };
   const compact = async () => {
-    const estimated = estimateTokens(history);
+    let estimated = estimateTokens(history);
     if (estimated * tokenRatio < budget.compactAt) return;
+    if (local) {
+      config.toolContext.abortSignal?.throwIfAborted();
+      const request = projectLocalHistory(history, Math.floor(budget.compactAt / tokenRatio));
+      if (request) return request;
+      // Only use the legacy sweep when the non-destructive view cannot fit.
+      if (history.length > 50) {
+        clearOldTools();
+        estimated = estimateTokens(history);
+        if (estimated * tokenRatio < budget.compactAt) return;
+      }
+    }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;
       const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated * tokenRatio);
@@ -256,8 +275,8 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     await config.toolContext.runHook?.('post-compact', { messageCount: history.length });
   };
 
-  // Pre-loop compression check
-  await compact();
+  // Reuse the first request view. Never append its previews to session history.
+  let firstRequest = await compact();
 
   // Intent gate: cheap classification pass before the main loop.
   // When the gate says YES but the model produces no tool calls,
@@ -277,14 +296,7 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     config.toolContext.abortSignal?.throwIfAborted();
     iterations++;
 
-    // --- Microcompact: cheap first-line defense against tool-result bloat.
-    // Zero model cost. Runs before every model call. Only fires once the
-    // conversation is past threshold; preserves last 6 tool messages.
-    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
-    if (mc.cleared > 0) {
-      history = mc.messages;
-      config.onMicrocompact?.(mc.cleared, mc.savedChars);
-    }
+    if (!local) clearOldTools();
     if (webOnlyTurn && guard.hasFetchedSource && estimateTokens(history) * tokenRatio >= budget.compactAt) finishResearch = true;
     if (finishResearch) guard.closeWebResearch();
     const activeTools = toolNames.filter(name => guard.webToolAvailable(name));
@@ -303,12 +315,12 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
       overhead = estimateTextTokens(instructions + JSON.stringify(toolSchemas.filter(tool => activeTools.includes(tool.name)))) + 256;
       budget = contextBudget(contextWindow, overhead, outputLimit);
     }
-    await compact();
-    let modelMessages = history;
+    let modelMessages = firstRequest ?? (await compact()) ?? history;
+    firstRequest = undefined;
     if (finishResearch && webOnlyTurn && sourceLinks.length) {
       // A text-only synthesis should see the evidence, without a transcript
       // ending in native tool calls that the model may try to continue.
-      const prior = history.slice(0, safeTailStart(history, 0) + 1);
+      const prior = modelMessages.slice(0, safeTailStart(modelMessages, 0) + 1);
       const space = Math.max(0, Math.floor(budget.history / tokenRatio) - estimateTokens(prior) - 180);
       const evidence = guard.webEvidence(Math.min(6500, space * 2));
       modelMessages = [...prior, { role: 'user', content: [
@@ -424,7 +436,7 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
           overhead = Math.min(overhead, streamUsage.promptTokens! + 256);
           budget = contextBudget(contextWindow, overhead, outputLimit);
         }
-        tokenRatio = Math.max(1, Math.min(4, (streamUsage.promptTokens! - overhead) / Math.max(1, estimateTokens(history))));
+        tokenRatio = Math.max(1, Math.min(4, (streamUsage.promptTokens! - overhead) / Math.max(1, estimateTokens(modelMessages))));
         config.onUsage?.({ inputTokens: streamUsage.promptTokens!, outputTokens: streamUsage.completionTokens!, contextWindow });
       }
 

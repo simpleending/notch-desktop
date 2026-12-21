@@ -1,5 +1,6 @@
 /** Token estimates include message framing; provider counts remain the UI's source of truth. */
 export function estimateTextTokens(text: string): number {
+  if (!/[^\x00-\x7F]/.test(text)) return Math.ceil(text.length / 3);
   let nonAscii = 0;
   for (const char of text) if (char.charCodeAt(0) > 127) nonAscii++;
   return Math.ceil((text.length - nonAscii) / 3 + nonAscii);
