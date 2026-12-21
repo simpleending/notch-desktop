@@ -5381,6 +5381,35 @@ function estimateTokens(messages) {
 function isLocalContext(id) {
   return /^(?:ollama(?:-anthropic)?|mlx|strata|colibri)\//.test(id ?? "");
 }
+function toolTextReachesLimit(messages, limit, weighted = false) {
+  let remaining = 3 * limit;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== "tool") continue;
+    for (const part of msg.content) {
+      if (part.type !== "tool-result") continue;
+      const out = part.output;
+      if (out.type !== "json" && out.type !== "text") continue;
+      const value = out.value;
+      const text2 = value && typeof value === "object" && "content" in value ? value.content : value;
+      if (typeof text2 !== "string" || !text2.length) continue;
+      remaining -= weighted ? Math.max(text2.length, 3 * estimateTextTokens(text2) - 2) : text2.length;
+      if (remaining <= 0) return true;
+    }
+  }
+  return !weighted && remaining <= 2 * limit && toolTextReachesLimit(messages, limit, true);
+}
+function planLocalHistory(messages, compactAt, ratio = 1) {
+  const threshold = compactAt / ratio;
+  const estimate = toolTextReachesLimit(messages, Math.ceil(threshold)) ? void 0 : localTokens(messages);
+  if (estimate !== void 0 && estimate * ratio < compactAt) return { request: void 0 };
+  const request = projectLocalHistory(messages, Math.floor(threshold));
+  if (request) return { request };
+  return { estimate: estimate ?? localTokens(messages) };
+}
+function localTokens(messages) {
+  return estimateTextTokens(JSON.stringify(messages).slice(1, -1));
+}
 function projectLocalHistory(messages, limit) {
   let stop = messages.length - 1;
   while (stop >= 0 && messages[stop].role !== "user") stop--;
@@ -5431,10 +5460,10 @@ function projectLocalHistory(messages, limit) {
     return result;
   }
   const folded = project(messages, false);
-  if (folded && estimateTokens(folded) <= limit) return folded;
+  if (folded && localTokens(folded) <= limit) return folded;
   if (!previewable) return;
   const preview = project(folded ?? messages, true);
-  if (preview && estimateTokens(preview) <= limit) return preview;
+  if (preview && localTokens(preview) <= limit) return preview;
 }
 var InMemoryArtifactStore = class {
   map = /* @__PURE__ */ new Map();
@@ -6482,17 +6511,20 @@ async function runAgentLoopInternal(messages, config) {
     }
   };
   const compact = async () => {
-    let estimated = estimateTokens(history);
-    if (estimated * tokenRatio < budget.compactAt) return;
+    let estimated;
     if (local) {
       config.toolContext.abortSignal?.throwIfAborted();
-      const request = projectLocalHistory(history, Math.floor(budget.compactAt / tokenRatio));
-      if (request) return request;
+      const plan = planLocalHistory(history, budget.compactAt, tokenRatio);
+      if ("request" in plan) return plan.request;
+      estimated = plan.estimate;
       if (history.length > 50) {
         clearOldTools();
         estimated = estimateTokens(history);
         if (estimated * tokenRatio < budget.compactAt) return;
       }
+    } else {
+      estimated = estimateTokens(history);
+      if (estimated * tokenRatio < budget.compactAt) return;
     }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;

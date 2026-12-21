@@ -12,7 +12,7 @@ const module = {exports:{}};
 const require = createRequire(path.resolve(source));
 // Only load the checked-out local TypeScript module. No provider or network.
 Function('require','module','exports',outputFiles[0].text)(require,module,module.exports);
-const {estimateTokens,projectLocalHistory} = module.exports;
+const {estimateTokens,planLocalHistory} = module.exports;
 const samples = 300, results=[];
 for(const [scenario,n,size] of [['short',0,0],['repeated',5,5000],['distinct',8,3200],['large',40,6000]]) {
   const messages=[{role:'user',content:'Keep this decision'}];
@@ -26,7 +26,10 @@ for(const [scenario,n,size] of [['short',0,0],['repeated',5,5000],['distinct',8,
   messages.push({role:'user',content:'Continue'});
   const limit=scenario==='large'?24000:4000;
   const before=estimateTokens(messages);
-  const run=()=>estimateTokens(messages)<limit?messages:projectLocalHistory(messages,limit);
+  const run=()=>{
+    const plan=planLocalHistory(messages,limit);
+    return 'request' in plan ? plan.request ?? messages : undefined;
+  };
   const projected=run();
   assert.ok(projected);
   const after=estimateTokens(projected);

@@ -17,11 +17,17 @@ The local agent drops tool definitions that the read-only execution guard would 
 
 Tool definitions consume context even before the first file read. After building the desktop core, run `node --test tests/local-projection.test.mjs` to verify tool selection, context sizing and transcript preservation.
 
+## Checking the history budget
+
+For local requests, the planner first adds the lengths of tool outputs. With this estimator, three UTF-16 units of raw output cost at least one estimated token. If the result is close enough for non-ASCII weighting to matter, a second pass counts the extra weight conservatively. When either check proves the threshold has been reached, the planner can skip serializing the original history. It always measures the smaller request before using it. The fallback still receives the exact original estimate if the smaller request cannot fit.
+
+For JSON-compatible model messages, counting the serialized array without its outer brackets gives the same weight as counting each serialized message separated by a newline. Each comma and each newline costs one ASCII unit. This avoids constructing a set of intermediate strings before joining them. The provider usage correction still applies.
+
 ## Reproduce
 
 From the package directory, with development dependencies installed, run `node scripts/benchmark-local-context.mjs`. The desktop copy resolves its vendored TypeScript core. Compare estimated history tokens, not billed input tokens. Run the local projection test alongside the normal suite to exercise the actual model dispatch with a synthetic adapter.
 
-On Windows x64 with Node 24.14.0, the microbenchmark used 35 warmups and 300 samples for each case. Times below include estimating and selecting the request. They exclude network, model generation, tokenization by the runtime, UI, and any fallback. The old comparator in the script measures estimation alone. All timings are milliseconds.
+The following measurements cover the first version, before the tool-length check. On Windows x64 with Node 24.14.0, the microbenchmark used 35 warmups and 300 samples for each case. Times below include estimating and selecting the request. They exclude network, model generation, tokenization by the runtime, UI, and any fallback. The old comparator in the script measures estimation alone. All timings are milliseconds.
 
 | Synthetic history | Original estimate | Request estimate | CLI median / p95 | IDE median / p95 |
 |---|---:|---:|---:|---:|

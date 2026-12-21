@@ -29,6 +29,48 @@ export function isLocalContext(id?: string): boolean {
   return /^(?:ollama(?:-anthropic)?|mlx|strata|colibri)\//.test(id ?? '');
 }
 
+// Three UTF-16 units of raw tool text already cost at least one estimated
+// token. JSON escaping and message metadata can only increase that cost.
+// This lower bound can trigger an exact projection check, never approve one.
+function toolTextReachesLimit(messages: ModelMessage[], limit: number, weighted = false): boolean {
+  let remaining = 3 * limit;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.role !== 'tool') continue;
+    for (const part of msg.content) {
+      if (part.type !== 'tool-result') continue;
+      const out = part.output;
+      if (out.type !== 'json' && out.type !== 'text') continue;
+      const value = out.value;
+      const text = value && typeof value === 'object' && 'content' in value ? value.content : value;
+      if (typeof text !== 'string' || !text.length) continue;
+      // The estimator rounds up. Subtract two units to keep a lower bound.
+      remaining -= weighted ? Math.max(text.length, 3 * estimateTextTokens(text) - 2) : text.length;
+      if (remaining <= 0) return true;
+    }
+  }
+  // Only inspect characters if non-ASCII weighting could reach the limit.
+  // Each UTF-16 unit contributes at most three units to the raw text estimate.
+  return !weighted && remaining <= 2 * limit && toolTextReachesLimit(messages, limit, true);
+}
+
+/** A missing request keeps the original. An estimate means normal fallback is needed. */
+export function planLocalHistory(messages: ModelMessage[], compactAt: number, ratio = 1):
+  { request: ModelMessage[] | undefined } | { estimate: number } {
+  const threshold = compactAt / ratio;
+  const estimate = toolTextReachesLimit(messages, Math.ceil(threshold)) ? undefined : localTokens(messages);
+  if (estimate !== undefined && estimate * ratio < compactAt) return { request: undefined };
+  const request = projectLocalHistory(messages, Math.floor(threshold));
+  if (request) return { request };
+  return { estimate: estimate ?? localTokens(messages) };
+}
+
+// An array's commas weigh exactly as much as the newlines in estimateTokens.
+// Exclude the brackets to count the same messages in one serialization.
+function localTokens(messages: ModelMessage[]): number {
+  return estimateTextTokens(JSON.stringify(messages).slice(1, -1));
+}
+
 /**
  * Try a smaller request without changing the transcript. Keep every turn and
  * call ID. First fold identical successful reads into the newest copy. Only
@@ -85,10 +127,10 @@ export function projectLocalHistory(messages: ModelMessage[], limit: number): Mo
     return result;
   }
   const folded = project(messages, false);
-  if (folded && estimateTokens(folded) <= limit) return folded;
+  if (folded && localTokens(folded) <= limit) return folded;
   if (!previewable) return;
   const preview = project(folded ?? messages, true);
-  if (preview && estimateTokens(preview) <= limit) return preview;
+  if (preview && localTokens(preview) <= limit) return preview;
 }
 
 

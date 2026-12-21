@@ -18,7 +18,7 @@ import { streamText, type ModelMessage, type LanguageModel, type ToolModelMessag
 import { promises as fs } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { buildToolMap, type ToolContext } from '../tools/index.js';
-import { isLocalContext, projectLocalHistory, autoCompress, estimateTokens, safeTailStart } from './compression.js';
+import { isLocalContext, planLocalHistory, autoCompress, estimateTokens, safeTailStart } from './compression.js';
 import { contextBudget, estimateTextTokens, fitContextWindow } from './context-budget.js';
 import { loadProjectInstructions } from '../context/project-instructions.js';
 import { formatMemoriesForPrompt } from '../memory/index.js';
@@ -234,18 +234,21 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     }
   };
   const compact = async () => {
-    let estimated = estimateTokens(history);
-    if (estimated * tokenRatio < budget.compactAt) return;
+    let estimated: number;
     if (local) {
       config.toolContext.abortSignal?.throwIfAborted();
-      const request = projectLocalHistory(history, Math.floor(budget.compactAt / tokenRatio));
-      if (request) return request;
+      const plan = planLocalHistory(history, budget.compactAt, tokenRatio);
+      if ('request' in plan) return plan.request;
+      estimated = plan.estimate;
       // Only use the legacy sweep when the non-destructive view cannot fit.
       if (history.length > 50) {
         clearOldTools();
         estimated = estimateTokens(history);
         if (estimated * tokenRatio < budget.compactAt) return;
       }
+    } else {
+      estimated = estimateTokens(history);
+      if (estimated * tokenRatio < budget.compactAt) return;
     }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;
