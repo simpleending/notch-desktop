@@ -94,10 +94,11 @@ async function fetchHubModel(repo: string, runner: LocalRunner, signal?: AbortSi
   });
   if (!response.ok) throw new Error(`Cannot inspect ${repo} (HTTP ${response.status}). Choose an accessible public model.`);
   const body = await response.json() as { sha?: string; createdAt?: string; gated?: boolean | string; cardData?: { license?: string }; siblings?: { rfilename: string; size?: number; lfs?: { size: number } }[] };
-  if (body.gated) throw new Error(`${repo} is gated. The guided installer supports public models that need no account.`);
-  const weights = body.siblings?.filter(file => runner === 'mlx'
+  if (body?.gated) throw new Error(`${repo} is gated. The guided installer supports public models that need no account.`);
+  if (!Array.isArray(body?.siblings)) throw new Error('Missing model file list. Retry the Hugging Face request.');
+  const weights = body.siblings.filter(file => typeof file?.rfilename === 'string' && (runner === 'mlx'
     ? /\.safetensors$/i.test(file.rfilename)
-    : /Q4_K_M(?:-\d+-of-\d+)?\.gguf$/i.test(file.rfilename) && !/mmproj/i.test(file.rfilename)) ?? [];
+    : /Q4_K_M(?:-\d+-of-\d+)?\.gguf$/i.test(file.rfilename) && !/mmproj/i.test(file.rfilename)));
   const bytes = weights.reduce((sum, file) => sum + (file.size ?? file.lfs?.size ?? 0), 0);
   if (!weights.length || !Number.isSafeInteger(bytes) || bytes <= 0 || weights.some(file => !Number.isSafeInteger(file.size ?? file.lfs?.size) || (file.size ?? file.lfs?.size ?? 0) <= 0)) {
     throw new Error(`${repo} has no verifiable ${runner === 'mlx' ? 'MLX safetensors' : 'Q4_K_M GGUF'} weights.`);

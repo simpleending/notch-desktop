@@ -168,7 +168,7 @@ test('MLX inspection uses the repository revision and nested text context config
   const previous=globalThis.fetch, calls=[],revision='b'.repeat(40);
   globalThis.fetch=async (url,options)=>{
     calls.push(String(url));assert.equal(options.redirect,'error');assert.equal(options.headers.Authorization,'Bearer hf_fixture_only');
-    return Response.json(calls.length===1?{sha:revision,siblings:[{rfilename:'weights.safetensors',size:12345}]}:{max_position_embeddings:77,text_config:{max_position_embeddings:32768}});
+    return Response.json(calls.length===1?{sha:revision,siblings:[null,{}, {rfilename:'weights.safetensors',size:12345}]}:{max_position_embeddings:77,text_config:{max_position_embeddings:32768}});
   };
   try {
     const row=await inspectHubModel('fixture/mlx-native','mlx',AbortSignal.timeout(5000),'hf_fixture_only',true);

@@ -370,7 +370,7 @@ async function stopStrata() {
 async function strataPlan(requested, signal, minimum = 8192) {
   const selected = await json(selection());
   if (!selected) throw new Error("Install a Strata model first.");
-  const { detectLocalHardware } = await import("./local-models-TQK7MGJV.js");
+  const { detectLocalHardware } = await import("./local-models-D6M4W7RA.js");
   const memory = await detectLocalHardware(true), catalog = await strataCatalog(memory, signal);
   const row = catalog.models.find((r) => r.id === selected.id);
   if (!row) throw new Error("The installed Strata model is no longer supported.");
@@ -382,7 +382,7 @@ async function startStrata(id, requested, signal, minimum = 8192) {
     if (!selected || selected.id !== id) throw new Error("Install this Strata model in Manage models first.");
     if (state.running && (requested === void 0 ? state.contextWindow >= minimum : state.contextWindow === requested)) return { ...state, baseUrl: STRATA_URL };
     if (state.running) await bridge("stop", { profile: selected.profile, instanceId: selected.instanceId }, signal);
-    const { detectLocalHardware } = await import("./local-models-TQK7MGJV.js");
+    const { detectLocalHardware } = await import("./local-models-D6M4W7RA.js");
     const memory = await detectLocalHardware(true), catalog = await strataCatalog(memory, signal);
     const row = catalog.models.find((r) => r.id === id);
     const plan = row && strataContext(row, catalog.hardware, memory, requested, minimum);

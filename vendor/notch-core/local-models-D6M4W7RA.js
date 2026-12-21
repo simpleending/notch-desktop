@@ -7,7 +7,7 @@ import {
   modelFit,
   parseNvidiaMemory,
   supportsMlx
-} from "./chunk-B72JEX4V.js";
+} from "./chunk-S7XCPF3P.js";
 export {
   GiB,
   LOCAL_MODEL_CATALOG,

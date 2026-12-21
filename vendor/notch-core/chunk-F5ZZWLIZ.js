@@ -1,6 +1,6 @@
 import {
   detectLocalHardware
-} from "./chunk-B72JEX4V.js";
+} from "./chunk-S7XCPF3P.js";
 import {
   withLocalInference
 } from "./chunk-M6FOGWEU.js";
