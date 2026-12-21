@@ -5158,12 +5158,16 @@ function getAllTools(ctx) {
   const all = ctx?.remoteWorkspace ? builtins.filter((t) => ["read", "write", "edit", "shell", "grep", "glob"].includes(t.name)) : ctx?.taskWorkspace ? builtins : [...builtins.filter((t) => t !== taskChangesTool), ...ctx?.mcpTools ?? mcpTools, ...pluginManager.getTools()];
   return ctx?.onlyTools ? all.filter((tool3) => ctx.onlyTools.includes(tool3.name) || ctx.taskWorkspace && tool3 === taskChangesTool && ctx.onlyTools.includes("read")) : all;
 }
-function buildToolMap(ctx) {
+function buildToolMap(ctx, options = {}) {
   const map = {};
   for (const t of getAllTools(ctx)) {
+    const readOnly = isBuiltInReadTool(t.name, BUILTIN_TOOLS.includes(t));
+    if (options.localRequest && ctx.accessMode === "read-only" && !readOnly) {
+      delete map[t.name];
+      continue;
+    }
     const execute2 = async (params, execution) => {
       ctx.abortSignal?.throwIfAborted();
-      const readOnly = isBuiltInReadTool(t.name, BUILTIN_TOOLS.includes(t));
       if (ctx.accessMode === "read-only" && !readOnly) {
         return { content: `Permission denied: ${t.name} is unavailable in read-only mode.`, isError: true };
       }
@@ -6391,7 +6395,8 @@ async function runAgentLoopInternal(messages, config) {
     _executeGuard: guard.run.bind(guard),
     _fileVersions: /* @__PURE__ */ new Map()
   };
-  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache));
+  const local = isLocalContext(config.modelId);
+  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest: local }));
   const tools = feedback.tools;
   for (const value of Object.values(tools)) {
     const original = asSchema(value.inputSchema);
@@ -6469,7 +6474,6 @@ async function runAgentLoopInternal(messages, config) {
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory;
-  const local = isLocalContext(config.modelId);
   const clearOldTools = () => {
     const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
     if (mc.cleared > 0) {

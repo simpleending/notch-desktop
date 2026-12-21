@@ -11,6 +11,12 @@ Keep the original messages in the session and make a smaller, temporary list for
 5. If neither view fits, the older cleanup and context policies still apply. These can clear older results, grow an automatically managed context in the desktop application, summarize, or report an oversized request. The optimization never authorizes a tool or changes the selected model. It cannot make an oversized active request fit.
 6. The first successful projection is reused for the initial step. Following steps recompute from history. Provider usage correction uses the messages actually submitted. The common ASCII estimate has a fast path with equivalent counting for multilingual inputs.
 
+## Tool definitions in local read-only mode
+
+The local agent drops tool definitions that the read-only execution guard would always reject. The check uses the registered built-in object and the existing access policy. Plugin names alone never qualify. If a plugin shadows a built-in name, the blocked name stays out of the request. The execution guard still runs independently. Approval mode, full access and non-local providers retain their existing tool lists.
+
+Tool definitions consume context even before the first file read. After building the desktop core, run `node --test tests/local-projection.test.mjs` to verify tool selection, context sizing and transcript preservation.
+
 ## Reproduce
 
 From the package directory, with development dependencies installed, run `node scripts/benchmark-local-context.mjs`. The desktop copy resolves its vendored TypeScript core. Compare estimated history tokens, not billed input tokens. Run the local projection test alongside the normal suite to exercise the actual model dispatch with a synthetic adapter.

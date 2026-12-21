@@ -171,14 +171,20 @@ function getAllTools(ctx?: ToolContext): NotchTool<any>[] {
  * Build the tool map, binding each tool to the given context.
  * Integrates permission checks, hook execution, and dry-run support.
  */
-export function buildToolMap(ctx: ToolContext) {
+export function buildToolMap(ctx: ToolContext, options: { localRequest?: boolean } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const map: Record<string, any> = {};
 
   for (const t of getAllTools(ctx)) {
+    const readOnly = isBuiltInReadTool(t.name, BUILTIN_TOOLS.includes(t));
+    // Omit schemas that the read-only guard always rejects. Keep the same
+    // last-registration-wins rule if a plugin shadows a built-in name.
+    if (options.localRequest && ctx.accessMode === 'read-only' && !readOnly) {
+      delete map[t.name];
+      continue;
+    }
     const execute = async (params: unknown, execution: ToolExecutionOptions<unknown>) => {
         ctx.abortSignal?.throwIfAborted();
-        const readOnly = isBuiltInReadTool(t.name, BUILTIN_TOOLS.includes(t));
         if (ctx.accessMode === 'read-only' && !readOnly) {
           return { content: `Permission denied: ${t.name} is unavailable in read-only mode.`, isError: true };
         }

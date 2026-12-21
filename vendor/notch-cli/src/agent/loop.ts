@@ -146,7 +146,8 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     _executeGuard: guard.run.bind(guard),
     _fileVersions: new Map<string, string | null>(),
   };
-  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache));
+  const local = isLocalContext(config.modelId);
+  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest: local }));
   const tools = feedback.tools;
   for (const value of Object.values(tools)) {
     const original = asSchema(value.inputSchema);
@@ -225,7 +226,6 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory: string | undefined;
-  const local = isLocalContext(config.modelId);
   const clearOldTools = () => {
     const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
     if (mc.cleared > 0) {

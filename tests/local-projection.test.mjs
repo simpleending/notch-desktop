@@ -26,11 +26,12 @@ test('local duplicate reads fit 8K before growing context or asking for an extra
   const result=await runDesktopTurn({
     cwd,sessionId:'small-window',model:'ollama/fixture',baseUrl:'http://127.0.0.1:18888',
     contextWindow:8192,nativeContextWindow:16384,availableContextWindows:[8192,16384],automaticContext:true,
-    maxOutputTokens:2048,tools:[],messages,accessMode:'read-only',signal:AbortSignal.timeout(15000),
+    maxOutputTokens:2048,tools:['Read','Write','Bash'],messages,accessMode:'read-only',signal:AbortSignal.timeout(15000),
     checkpoints:{commit:async()=>{}},approve:async()=>false,onCompact:()=>assert.fail('Unnecessary summary'),
   });
   assert.equal(requests.length,1);
   assert.equal(requests[0].options.num_ctx,8192);
+  assert.deepEqual(requests[0].tools.map(t => t.function.name), ['read', 'notch_tool_error']);
   const wire=JSON.stringify(requests[0].messages);
   assert.match(wire,/DECISION/);
   assert.match(wire,/CURRENT/);
