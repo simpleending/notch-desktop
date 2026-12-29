@@ -171,6 +171,27 @@ export function patchDirectStartup(source) {
   return patchFunction(source,'aBt','function aBt(){return "current";}');
 }
 
+export function patchWindowsNotificationRegistration(source) {
+  source = patchFunction(source, 'zTt', original => {
+    const platformOnly = 'if(t!=="win32")return;';
+    const installedOnly = 'if(t!=="win32"||globalThis.__notchProfileOverride)return;';
+    if (original.includes(installedOnly)) return original;
+    if (!original.includes(platformOnly) || !original.includes('r.setToastActivatorCLSID(i)')) {
+      throw new Error('Windows notification registration differs from the inspected baseline.');
+    }
+    // Returning no activator also skips the inherited Start Menu shortcut repair.
+    return original.replace(platformOnly, installedOnly);
+  });
+  return patchFunction(source, 'NFt', original => {
+    const probe = 'isSupported:()=>gEe.isSupported()';
+    const isolated = 'isSupported:()=>!(process.platform==="win32"&&globalThis.__notchProfileOverride)&&gEe.isSupported()';
+    if (original.includes(isolated)) return original;
+    if (!original.includes(probe)) throw new Error('Windows notification capability probe differs from the inspected baseline.');
+    // Electron initializes the COM presenter on this probe, not only when showing a toast.
+    return original.replace(probe, isolated);
+  });
+}
+
 export function patchUndoIntegration(source) {
   const access = 'if(n){const c=this.dependencies.runtimeManager.acquireRewindSession(e);';
   const replacement = 'if(globalThis.__notchHost)return globalThis.__notchHost.acquireRewind(e);' + access;

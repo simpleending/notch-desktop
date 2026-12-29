@@ -5,7 +5,7 @@ import {
   loadSyncedByokKeys,
   parseByokRef,
   resolveByokModel
-} from "./chunk-NCEPKQSN.js";
+} from "./chunk-IYY74LE6.js";
 import {
   listModels,
   showModel
@@ -1127,15 +1127,21 @@ var TaskWorkspace = class _TaskWorkspace {
         return new _TaskWorkspace(file, saved);
       }
     }
-    let root, repo;
+    let root, repo, sourceIndex;
     try {
-      root = (await git(source, ["rev-parse", "--show-toplevel"])).trim();
-      root = await fs3.realpath(root);
-      repo = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim();
+      const paths = (await git(source, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-path", "index"])).trimEnd().split(/\r?\n/);
+      if (paths.length === 3) {
+        root = await fs3.realpath(paths[0]);
+        repo = paths[1];
+        sourceIndex = path3.resolve(source, paths[2]);
+      } else {
+        root = await fs3.realpath((await git(source, ["rev-parse", "--show-toplevel"])).trim());
+        repo = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim();
+      }
     } catch (error) {
       if (error.code === "ENOENT") throw new Error("Install Git to enable automatic task isolation.");
       root = source;
-      repo = path3.join(folder, "repository.git");
+      repo = path3.join(folder, "repo");
       await git(source, ["init", "--bare", repo]);
       await fs3.writeFile(path3.join(repo, "info", "exclude"), "node_modules/\n.venv/\nvenv/\n__pycache__/\n");
     }
@@ -1143,7 +1149,7 @@ var TaskWorkspace = class _TaskWorkspace {
     const index = path3.join(folder, "index-" + randomUUID());
     const env = { GIT_INDEX_FILE: index };
     const args = ["--git-dir", repo, "--work-tree", root];
-    const checkout = path3.join(folder, "checkout-" + randomUUID());
+    let checkout;
     try {
       let filterNames = "";
       try {
@@ -1153,7 +1159,7 @@ var TaskWorkspace = class _TaskWorkspace {
       }
       const filters = [...new Set(filterNames.trim().split(/\r?\n/).filter(Boolean).map((name) => name.replace(/\.[^.]+$/, "")))];
       const noFilters = filters.flatMap((name) => ["-c", `${name}.clean=`, "-c", `${name}.smudge=`, "-c", `${name}.process=`, "-c", `${name}.required=false`]);
-      const sourceIndex = (await git(root, ["--git-dir", repo, "rev-parse", "--git-path", "index"])).trim();
+      sourceIndex ??= (await git(root, ["--git-dir", repo, "rev-parse", "--git-path", "index"])).trim();
       try {
         await fs3.copyFile(path3.resolve(root, sourceIndex), index);
         await git(root, [...args, "update-index", "--no-split-index"], env);
@@ -1192,6 +1198,7 @@ var TaskWorkspace = class _TaskWorkspace {
           });
         }
       }
+      checkout = await fs3.mkdtemp(path3.join(folder, "checkout-"));
       await git(root, ["--git-dir", repo, ...noFilters, "-c", "core.autocrlf=false", "worktree", "add", "--detach", checkout, commit]);
       for (const [name, entry] of Object.entries(baseline)) {
         const target = await safeFile(checkout, name);
@@ -1215,8 +1222,12 @@ var TaskWorkspace = class _TaskWorkspace {
       await save(file, manifest);
       return new _TaskWorkspace(file, manifest);
     } catch (error) {
-      if (inside(folder, checkout) && path3.basename(checkout).startsWith("checkout-")) await git(root, ["--git-dir", repo, "worktree", "remove", "--force", checkout]).catch(() => {
-      });
+      if (checkout && inside(folder, checkout) && path3.basename(checkout).startsWith("checkout-")) {
+        await git(root, ["--git-dir", repo, "worktree", "remove", "--force", checkout]).catch(() => {
+        });
+        await fs3.rmdir(checkout).catch(() => {
+        });
+      }
       throw error;
     } finally {
       await fs3.unlink(index).catch(() => {

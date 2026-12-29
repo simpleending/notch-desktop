@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { parse, tokenizer } from 'acorn';
 import { patchLocalOnlyRenderer } from './local-only-patch.mjs';
 import { patchEnglishRenderer } from './english-renderer-patch.mjs';
+import { patchResponseMetricsRenderer } from './response-metrics-patch.mjs';
 import { patchWorkingStatus } from './working-status-patch.mjs';
 import { patchGitPublishDialog } from './git-publish-patch.mjs';
 import { patchUiMessages } from './ui-message-patch.mjs';
@@ -228,6 +229,7 @@ export function patchThemeBroadcast(source) {
 const gitHubAppearance = 'function AppearanceSettings(){const preferences=useWorkbenchPreferences(),{i18n}=useTranslation(),{localWorkspaceService}=useServices(),navigation=useNavigation(),state=useObservableValue(localWorkspaceService.stateObs);const localProjects=state.workspaces.filter(project=>!project.archived&&!isRemoteWorkspace(project)&&project.rootPaths?.[0]).map(project=>({path:project.rootPaths[0]}));const onOpenProject=path=>openClonedProject(path,localWorkspaceService,navigation);return reactExports.createElement(NotchAppearance,{preferences,language:resolveInterfaceLanguage(i18n.resolvedLanguage??i18n.language),setLanguage:setInterfaceLanguage,onOpenProject,localProjects});}';
 
 export function patchWorkbenchRenderer(source) {
+  source=patchResponseMetricsRenderer(source);
   source = source.replaceAll('workbenchClient.openExternalUrl("https://freesyntax.dev")', 'workbenchClient.openExternalUrl("https://github.com/simpleending/notch-desktop")');
   source = patchLocalOnlyRenderer(source);
   source = patchThemeBroadcast(source);
@@ -325,6 +327,7 @@ export async function verifyWorkbenchImports(assets, checkExports = true) {
 
 export async function installWorkbenchAssets(application, root) {
   const renderer = path.join(application, 'out/renderer'), assets = path.join(renderer, 'assets');
+  await cp(path.join(root,'src/response-metrics.mjs'),path.join(assets,'response-metrics.mjs'));
   await cp(path.join(root, 'src/ui-messages.mjs'), path.join(assets, 'ui-messages.mjs'));
   await cp(path.join(root, 'src/web-search-providers.mjs'), path.join(assets, 'web-search-providers.mjs'));
   for(const name of ['automation-view.mjs','automation-policy.mjs'])await cp(path.join(root,'src',name),path.join(assets,name));

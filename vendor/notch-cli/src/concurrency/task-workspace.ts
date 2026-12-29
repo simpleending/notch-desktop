@@ -134,15 +134,22 @@ export class TaskWorkspace {
       }
     }
 
-    let root: string, repo: string;
+    let root: string, repo: string, sourceIndex: string | undefined;
     try {
-      root = (await git(source, ['rev-parse', '--show-toplevel'])).trim();
-      root = await fs.realpath(root);
-      repo = (await git(root, ['rev-parse', '--absolute-git-dir'])).trim();
+      const paths = (await git(source, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-path', 'index'])).trimEnd().split(/\r?\n/);
+      if (paths.length === 3) {
+        root = await fs.realpath(paths[0]!);
+        repo = paths[1]!;
+        sourceIndex = path.resolve(source, paths[2]!);
+      } else {
+        // A path containing a newline makes line-delimited Git output ambiguous.
+        root = await fs.realpath((await git(source, ['rev-parse', '--show-toplevel'])).trim());
+        repo = (await git(root, ['rev-parse', '--absolute-git-dir'])).trim();
+      }
     } catch (error) {
       // A private Git database also gives non-Git projects isolated checkouts.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Install Git to enable automatic task isolation.');
-      root = source; repo = path.join(folder, 'repository.git');
+      root = source; repo = path.join(folder, 'repo');
       await git(source, ['init', '--bare', repo]);
       await fs.writeFile(path.join(repo, 'info', 'exclude'), 'node_modules/\n.venv/\nvenv/\n__pycache__/\n');
     }
@@ -150,7 +157,7 @@ export class TaskWorkspace {
     const index = path.join(folder, 'index-' + randomUUID());
     const env = { GIT_INDEX_FILE: index };
     const args = ['--git-dir', repo, '--work-tree', root];
-    const checkout = path.join(folder, 'checkout-' + randomUUID());
+    let checkout: string | undefined;
     try {
       let filterNames = '';
       try { filterNames = await git(root, [...args, 'config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$']); }
@@ -158,7 +165,7 @@ export class TaskWorkspace {
       // Snapshotting must never invoke a project's filter commands in the source checkout.
       const filters = [...new Set(filterNames.trim().split(/\r?\n/).filter(Boolean).map(name => name.replace(/\.[^.]+$/, '')))];
       const noFilters = filters.flatMap(name => ['-c', `${name}.clean=`, '-c', `${name}.smudge=`, '-c', `${name}.process=`, '-c', `${name}.required=false`]);
-      const sourceIndex = (await git(root, ['--git-dir', repo, 'rev-parse', '--git-path', 'index'])).trim();
+      sourceIndex ??= (await git(root, ['--git-dir', repo, 'rev-parse', '--git-path', 'index'])).trim();
       try { await fs.copyFile(path.resolve(root, sourceIndex), index); await git(root, [...args, 'update-index', '--no-split-index'], env); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -182,6 +189,8 @@ export class TaskWorkspace {
           })).trim();
         } finally { await fs.unlink(empty.GIT_INDEX_FILE).catch(() => {}); }
       }
+      // Git for Windows limits GIT_DIR even with core.longpaths. Git also copies this name into its own worktrees directory.
+      checkout = await fs.mkdtemp(path.join(folder, 'checkout-'));
       await git(root, ['--git-dir', repo, ...noFilters, '-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', checkout, commit]);
       // Carry local edits as working files, never as an implicit commit of untracked data.
       for (const [name, entry] of Object.entries(baseline)) {
@@ -203,7 +212,11 @@ export class TaskWorkspace {
       await save(file, manifest);
       return new TaskWorkspace(file, manifest);
     } catch (error) {
-      if (inside(folder, checkout) && path.basename(checkout).startsWith('checkout-')) await git(root, ['--git-dir', repo, 'worktree', 'remove', '--force', checkout]).catch(() => {});
+      if (checkout && inside(folder, checkout) && path.basename(checkout).startsWith('checkout-')) {
+        await git(root, ['--git-dir', repo, 'worktree', 'remove', '--force', checkout]).catch(() => {});
+        // Git may have failed before registering our empty directory.
+        await fs.rmdir(checkout).catch(() => {});
+      }
       throw error;
     } finally { await fs.unlink(index).catch(() => {}); }
   }

@@ -70,6 +70,7 @@ export interface DesktopTurn {
   onToolCall?: AgentConfig['onToolCall'];
   onToolResult?: AgentConfig['onToolResult'];
   onUsage?: AgentConfig['onUsage'];
+  onResponseStep?: AgentConfig['onResponseStep'];
   onCompact?: AgentConfig['onCompact'];
   onLog?: (message: string) => void;
   onQueue?: (message: string | null) => void;
@@ -171,13 +172,14 @@ export async function runDesktopTurn(turn: DesktopTurn) {
   try {
     return await runAgentLoop(turn.messages, {
       model: resolveModel(selection), modelId: selection.model,
+      contextProvider: provider, contextBaseUrl: selection.baseUrl,
       contextWindows: turn.automaticContext ? turn.availableContextWindows?.filter(n => n <= (turn.nativeContextWindow ?? 262144)) : undefined,
       refreshContextWindows: turn.automaticContext && turn.refreshContextWindows ? async () => (await turn.refreshContextWindows!()).filter(n => n <= (turn.nativeContextWindow ?? 262144)) : undefined,
       resolveContext: contextWindow => resolveModel({ ...selection, contextWindow }),
       systemPrompt: (turn.remoteWorkspace ? `You are Notch, an AI coding assistant. All workspace tools operate over SSH on the user's host.\n${turn.remoteWorkspace.instructions}` : await buildSystemPrompt(cwd, selection.model, ctx, selection.contextWindow)) + (turn.instructions ? `\n\nDesktop agent instructions:\n${turn.instructions}` : ''), toolContext: ctx,
       maxIterations: turn.maxIterations,maxTotalTokens:turn.maxTotalTokens, contextWindow: selection.contextWindow, strataModelId: provider === 'strata' ? (isByokRef(selection.model) ? parseByokRef(selection.model).model : selection.model) : undefined, strataAutoContext: turn.strataAutoContext, colibriAutoContext: turn.colibriAutoContext ?? selection.contextWindow === undefined, colibriModelId: selection.byokProvider === 'colibri' ? (selection.model.startsWith('colibri/') ? selection.model.slice(8) : selection.model) : undefined,
       onTextChunk: turn.onText, onToolCall: turn.onToolCall, onToolResult: turn.onToolResult,
-      onUsage: turn.onUsage,
+      onUsage: turn.onUsage, onResponseStep: turn.onResponseStep,
       maxOutputTokens: turn.maxOutputTokens, onCompact: turn.onCompact,
     });
   } finally { await mcp?.close(); await turn.checkpoints.commit('Desktop turn'); }

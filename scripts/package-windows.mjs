@@ -1,3 +1,4 @@
+import { patchOpenRouterCancel } from './patch-openrouter-cancel.mjs';
 import { patchWebToolCatalog, patchWebSourceProjection } from '../src/web-tools-patch.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -13,7 +14,7 @@ import { installSetupRenderer } from '../src/renderer-patch.mjs';
 import { verifyRendererBranding } from '../src/branding-verification.mjs';
 import { rebrandTree } from '../src/rebrand-tree.mjs';
 import { verifyWorkbenchImports } from '../src/workbench-patch.mjs';
-import { patchDirectStartup, patchUndoIntegration, patchPersistedContextUsage, patchStartupShutdown, patchRecapLanguage, patchProfileIcons } from '../src/bundle-patch.mjs';
+import { patchDirectStartup, patchUndoIntegration, patchPersistedContextUsage, patchStartupShutdown, patchRecapLanguage, patchProfileIcons, patchWindowsNotificationRegistration } from '../src/bundle-patch.mjs';
 import { rebuildPluginCatalog, verifyPluginCatalog } from '../src/plugin-integrity.mjs';
 import { installLocalFeatures } from '../src/local-feature-bundles.mjs';
 import { patchLocalOnlyMain } from '../src/local-only-patch.mjs';
@@ -57,7 +58,8 @@ await fs.copyFile(path.join(ripgrepSource,'rg.exe'),path.join(app,'resources/bin
 assert.match((await promisify(execFile)(path.join(app,'resources/bin/notch-rg.exe'),['--version'],{windowsHide:true})).stdout,/^ripgrep 15\.2\.0[\s\S]*PCRE2 10\.45 is available/,'Packaged ripgrep must support the pinned PCRE2 engine.');
 extractAll(path.join(app,'resources/app.asar'),unpacked);
 const mainFile=path.join(unpacked,'out/main/index.js');
-await fs.writeFile(mainFile,patchWebSourceProjection(patchProfileIcons(patchRecapLanguage(patchLocalOnlyMain(patchStartupShutdown(patchPersistedContextUsage(patchUndoIntegration(patchWebToolCatalog(patchDirectStartup(await fs.readFile(mainFile,'utf8')))))))))));
+const profileAwareMain=patchWindowsNotificationRegistration(await fs.readFile(mainFile,'utf8'));
+await fs.writeFile(mainFile,patchWebSourceProjection(patchProfileIcons(patchRecapLanguage(patchLocalOnlyMain(patchStartupShutdown(patchPersistedContextUsage(patchUndoIntegration(patchWebToolCatalog(patchDirectStartup(profileAwareMain))))))))));
 await fs.cp(path.join(root,'src'),path.join(unpacked,'notch/src'),{recursive:true});
 // Refresh the runtime dependency tree; the prototype may contain older, vulnerable packages.
 const dependenciesTarget=path.resolve(unpacked,'notch/node_modules');
@@ -109,6 +111,7 @@ await fs.access(path.join(cliTarget,'dist/native/notch-hardware-win32-x64.exe'))
 await fs.access(path.join(cliTarget,'dist/native/THIRD-PARTY-NOTICES.txt'));
 assert.equal(JSON.parse(await fs.readFile(path.join(cliTarget,'package.json'),'utf8')).version,JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8')).dependencies['@freesyntax/notch-cli'],'The packaged CLI must match the pinned tested version.');
 assert.deepEqual(JSON.parse(await fs.readFile(path.join(cliTarget,'dist/working-messages.json'),'utf8')),JSON.parse(await fs.readFile(path.join(root,'vendor/notch-cli/src/ui/working-messages.json'),'utf8')),'CLI and IDE working messages must match.');
+await patchOpenRouterCancel(path.join(unpacked,"notch/node_modules"));
 await installSetupRenderer(unpacked,root);
 for(const folder of ['out/main','out/renderer','out/preload'])await rebrandTree(path.join(unpacked,folder));
 await installBackgroundProcesses(unpacked);

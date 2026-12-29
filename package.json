@@ -1,12 +1,12 @@
 {
   "name": "@freesyntax/notch-desktop",
-  "version": "0.1.53",
+  "version": "0.1.54",
   "private": true,
   "type": "module",
   "description": "notch by freesyntax.dev: local models first, optional provider API keys",
   "author": "freesyntax.dev",
   "scripts": {
-    "postinstall": "node scripts/patch-zod.mjs",
+    "postinstall": "node scripts/patch-zod.mjs && node scripts/patch-openrouter-cancel.mjs",
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc -p tsconfig.harness.json",
     "inspect:upstream": "node scripts/inspect-upstream.mjs",
@@ -44,7 +44,7 @@
     "@cursor/sdk": "1.0.38",
     "@earendil-works/pi-ai": "^1.2.0",
     "@ff-labs/fff-node": "0.11.0",
-    "@freesyntax/notch-cli": "0.7.34",
+    "@freesyntax/notch-cli": "0.7.38",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "ai": "^7.0.138",

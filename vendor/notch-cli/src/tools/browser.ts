@@ -4,7 +4,9 @@ import type { NotchTool, ToolContext, ToolResult } from './types.js';
 import { loadWebSettings } from '../web/settings.js';
 import { sourceLink, webContent, webUrl } from '../web/content.js';
 
-const step = z.object({ action: z.enum(['click', 'fill', 'select', 'press']), selector: z.string().min(1).max(500), value: z.string().max(8000).optional() });
+// llama.cpp expands a nested maxLength into 8000 repetitions and rejects the entire grammar.
+const stepValue = z.string().refine(value => value.length <= 8000, 'Maximum 8000 characters').describe('Up to 8000 characters.');
+const step = z.object({ action: z.enum(['click', 'fill', 'select', 'press']), selector: z.string().min(1).max(500), value: stepValue.optional() });
 const readParameters = z.object({ url: z.string().max(8192), wait_for: z.string().max(500).optional(), max_length: z.number().int().min(500).max(30000).default(16000).optional() });
 const interactParameters = readParameters.extend({ steps: z.array(step).min(1).max(8) });
 

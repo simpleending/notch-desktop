@@ -179,3 +179,11 @@ html[data-notch-workbench=true]:root :is(button,a,[role=button]):focus-visible{b
 @media (prefers-reduced-motion:reduce) { .notch-model-loading-dots > span { animation:none; opacity:.65; } }
 
 .notch-profile-updates{display:flex;flex-direction:column;align-items:stretch;min-width:0}.notch-update-indicator{display:flex;align-items:center;gap:6px;padding:4px 8px;color:var(--notch-muted);font-size:11px;line-height:20px;-webkit-app-region:no-drag}.notch-update-download{display:inline-flex;align-items:center;gap:6px}.notch-update-download svg{animation:notch-update-pulse 1.5s ease-in-out infinite}.notch-update-indicator button{color:inherit;background:transparent;border:1px solid var(--notch-line);border-radius:6px;padding:2px 9px;font:inherit;cursor:pointer}.notch-update-indicator button:hover,.notch-update-indicator button:focus-visible{background:var(--notch-elevated)}.notch-update-indicator button:disabled{opacity:.6;cursor:default}.notch-update-indicator [role=alert]{font-size:10px}@keyframes notch-update-pulse{50%{opacity:.35;transform:translateY(1px)}}@media(prefers-reduced-motion:reduce){.notch-update-download svg{animation:none}}
+
+/* Per-response inference measurements, independent of action-row hover. */
+.notch-response-metrics{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:4px 8px 2px;max-width:100%;min-width:0;color:var(--color-text-secondary,currentColor);font:inherit;font-size:.75rem;line-height:1.5;font-variant-numeric:tabular-nums}
+.notch-response-metric{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0}
+.notch-response-metric svg{flex:none}
+.notch-response-metric--model{background:color-mix(in srgb,currentColor 8%,transparent);border-radius:5px;padding:1px 6px}
+.notch-response-metric--model span{overflow-wrap:anywhere}
+@media(forced-colors:active){.notch-response-metric--model{outline:1px solid CanvasText}}

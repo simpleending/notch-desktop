@@ -65,6 +65,8 @@ export interface AgentConfig {
   correction?: CorrectionConfig;
   /** Model ID string for auto-detecting correction preset */
   modelId?: string;
+  contextProvider?: string;
+  contextBaseUrl?: string;
   /** Callback for each streamed text chunk */
   onTextChunk?: (chunk: string) => void;
   /** Callback when a tool is invoked */
@@ -78,6 +80,7 @@ export interface AgentConfig {
   /** Callback when the correction pipeline fires */
   onCorrection?: (attempt: number, success: boolean) => void;
   /** Counts from the latest provider request, rather than cumulative turn usage. */
+  onResponseStep?: (step?: {model?: string; outputTokens?: number; responseMs?: number; firstOutputMs?: number; tokensPerSecond?: number; streamed: boolean}) => void;
   onUsage?: (usage: { inputTokens: number; outputTokens: number; contextWindow: number }) => void;
   maxTotalTokens?: number;
 }
@@ -147,7 +150,12 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     _fileVersions: new Map<string, string | null>(),
   };
   const local = isLocalContext(config.modelId);
-  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest: local }));
+  // A loopback chat endpoint can use the smaller tool list without changing history compaction.
+  const localRequest = local || (
+    ['__custom__', 'lmstudio', 'vllm'].includes(config.contextProvider ?? '') &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(URL.parse(config.contextBaseUrl ?? '')?.hostname ?? '')
+  );
+  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest }));
   const tools = feedback.tools;
   for (const value of Object.values(tools)) {
     const original = asSchema(value.inputSchema);
@@ -349,6 +357,7 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
       await withRetry(async () => {
         fullText = '';
         let toolActivity = false;
+        config.onResponseStep?.(); // A retry or tool round must not inherit its predecessor.
         try {
         result = streamText({
           // The stream consumer propagates failures; the SDK default also dumps raw requests to stderr.
@@ -366,7 +375,23 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
         });
 
         for await (const event of result.stream) {
-          if (String(event.type).startsWith('tool-')) toolActivity = true;
+          if (event.type === "finish-step") {
+              const perf = event.performance, count = event.usage?.outputTokens;
+              const raw = event.usage?.raw;
+              // Some compatibility layers normalize missing usage to zero. Only display a
+              // measured zero when the native receipt explicitly says so; omit unknowns.
+              const confirmedZero = raw?.completion_tokens === 0 || raw?.output_tokens === 0 || raw?.eval_count === 0;
+              config.onResponseStep?.({
+                model: event.response?.modelId,
+                outputTokens: count === 0 && !confirmedZero ? undefined : count,
+                responseMs: perf?.responseTimeMs,
+                firstOutputMs: perf?.timeToFirstOutputMs,
+                tokensPerSecond: perf?.outputTokensPerSecond,
+                // Buffered completions can be adapted to a single synthetic chunk.
+                streamed: !!perf?.timeBetweenOutputChunksMs
+              });
+            }
+            if (String(event.type).startsWith('tool-')) toolActivity = true;
           if (event.type === 'error') {
             const error = event.error instanceof Error ? event.error : new Error(String(event.error));
             if (toolCalls.length > 0 || toolResults.length > 0 || (!holdText && fullText.length > 0)) Object.assign(error, { retryable: false });

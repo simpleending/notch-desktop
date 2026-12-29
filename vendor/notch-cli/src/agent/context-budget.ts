@@ -2,7 +2,16 @@
 export function estimateTextTokens(text: string): number {
   if (!/[^\x00-\x7F]/.test(text)) return Math.ceil(text.length / 3);
   let nonAscii = 0;
-  for (const char of text) if (char.charCodeAt(0) > 127) nonAscii++;
+  // Avoid allocating an iterator string for each non-ASCII code point.
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit <= 127) continue;
+    nonAscii++;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+  }
   return Math.ceil((text.length - nonAscii) / 3 + nonAscii);
 }
 

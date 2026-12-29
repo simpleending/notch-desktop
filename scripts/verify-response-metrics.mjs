@@ -1,0 +1,34 @@
+// Offline Windows acceptance: real composer, inference SDK, result codec, projector and footer.
+import { _electron } from 'electron-qa';
+import assert from 'node:assert/strict';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import fs from 'node:fs/promises';import path from 'node:path';
+import {cloudModelRows} from '../src/model-policy.mjs';
+const executable=path.resolve(process.argv[2]),art=path.resolve(process.argv[3]);
+await fs.mkdir(art,{recursive:true});const run=await fs.mkdtemp(path.join(art,'run-')),profile=path.join(run,'profile'),workspace=path.join(run,'project');
+for(const d of [profile,workspace,path.join(run,'appdata'),path.join(run,'local'),path.join(run,'temp')])await fs.mkdir(d);
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/secret|password|token|api.?key|ELECTRON_RUN_AS_NODE/i.test(k)));
+Object.assign(env,{HOME:run,USERPROFILE:run,APPDATA:path.join(run,'appdata'),LOCALAPPDATA:path.join(run,'local'),TEMP:path.join(run,'temp'),TMP:path.join(run,'temp')});
+const row=cloudModelRows([{id:'fixture/demo',name:'Metrics fixture',context_length:8192,architecture:{input_modalities:['text'],output_modalities:['text']},supported_parameters:['tools'],pricing:{prompt:'0',completion:'0'}}],true)[0];
+let app,page,report={},errors=[];const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function launch(){app=await _electron.launch({executablePath:executable,args:['--lang=en-US','--disable-background-networking','--disable-component-update','--user-data-dir='+profile],env,timeout:Number(process.env.NOTCH_QA_LAUNCH_TIMEOUT_MS||40000)});
+await app.evaluate((_electron,row)=>{const h=globalThis.__notchHost;row.isDefault=true;h.listModels=async()=>[row];h.getCachedModels=()=>[row];h.getDefaultModel=()=>row.key;h.resolveModelChoice=()=>row.key;h.modelManager.key=async()=>'fixture-only';h.modelManager.getWorkspaceMode=async()=>'shared';h.modelManager.cloudCatalog=async()=>[row];h.modelManager.fallbacks=()=>[];
+ const orig=h.query.bind(h);h.query=r=>{const q=orig({...r,tools:[]}),emit=q.emit.bind(q);q.emit=e=>{if(e.type==='result')globalThis.qaMetricResult={sessionId:e.session_id,model:e.notch_response_metrics?.model,out:e.notch_response_metrics?.outputTokens,error:e.errors};return emit(e)};return q};
+ // No upstream HTTP. Exercise the same provider stream using delayed SDK frames.
+ globalThis.fetch=async(url,options)=>{if(!String(url).endsWith('/chat/completions'))return new Response('',{status:404});const answer=['A response can show ','how soon output arrives ','and how quickly the model generates it.'];let i=0;
+ return new Response(new ReadableStream({async pull(c){await new Promise(r=>setTimeout(r,75));if(i>answer.length){c.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));c.close();return;}const j=i++;const payload={id:'qa-only',model:'Notch QA · Offline',choices:[{index:0,delta:j===answer.length?{}:{content:answer[j]},finish_reason:j===answer.length?'stop':null}],...(j===answer.length?{usage:{prompt_tokens:22,completion_tokens:18,total_tokens:40}}:{})};c.enqueue(new TextEncoder().encode('data: '+JSON.stringify(payload)+'\n\n'));}}),{headers:{'content-type':'text/event-stream'}})};
+ },row);page=await app.firstWindow();app.on('window',p=>p.on('pageerror',e=>errors.push(e.message)));page.setDefaultTimeout(20000);}
+try{
+if(process.argv[4]){
+ const entry=path.join(path.dirname(executable),'resources/app/notch/node_modules/@freesyntax/notch-cli/dist/index.js');
+ report.bundledCli=(await promisify(execFile)(executable,[entry,'--version'],{cwd:workspace,env:{...env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:120000})).stdout.trim();assert.equal(report.bundledCli,process.argv[4]);
+}
+await launch();console.log('launched');let setup;for(let i=0;i<100&&!setup;i++){setup=app.windows().find(p=>p.url().includes('first-launch-onboarding-overlay'));if(!setup)await wait(150);}
+assert.ok(setup,'fresh onboarding');await setup.getByRole('button',{name:'dark',exact:true}).click();await setup.getByRole('button',{name:/^Continue/}).click();const closed=setup.waitForEvent('close');await setup.getByRole('button',{name:/^Open notch/}).click();await closed;page=await app.firstWindow();page.setDefaultTimeout(20000);
+await page.getByRole('button',{name:'Open project',exact:true}).click();await app.evaluate(({dialog},directory)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});},workspace);await page.getByText('Click to add a readable and editable folder',{exact:true}).click();await page.getByRole('dialog').getByRole('textbox').fill('Response metrics review');await page.getByRole('button',{name:'Create',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden'});console.log('opened project');
+const composer=page.locator('[contenteditable=true][role=textbox]').first();await composer.fill('How do I compare response speeds?');await composer.press('Enter');console.log('sent');
+const bar=page.locator('.notch-response-metrics').first();await bar.waitFor({timeout:35000});await bar.scrollIntoViewIfNeeded();assert.match(await bar.innerText(),/18 tokens/);assert.match(await bar.innerText(),/TTFT/);assert.match(await bar.innerText(),/tk\/s/);
+report.readout=await bar.innerText();report.native=await app.evaluate(()=>globalThis.qaMetricResult);
+const response=bar.locator('xpath=ancestor::*[@data-message-id][1]');await response.hover();assert.ok(await response.locator('[data-assistant-actions]').count());await response.screenshot({path:path.join(art,'notch-response-footer.png')});await page.screenshot({path:path.join(art,'notch-chat.png')});
+await app.evaluate(({BrowserWindow})=>{const w=BrowserWindow.getAllWindows().find(w=>!w.isDestroyed()&&w.isVisible());w.setMinimumSize(360,440);w.setSize(580,780);});await wait(180);await bar.scrollIntoViewIfNeeded();await bar.screenshot({path:path.join(art,'notch-narrow.png')});report.narrow=await bar.evaluate(el=>({width:el.clientWidth,scrollWidth:el.scrollWidth}));assert.ok(report.narrow.scrollWidth<=report.narrow.width+1);
+const sid=report.native.sessionId;await app.close();app=undefined;await launch();const restored=await page.evaluate(id=>window.notchDesktop.openChatSession(id),sid);await page.getByText(restored.summary.title,{exact:true}).first().click();const after=page.locator('.notch-response-metrics').first();await after.waitFor();assert.equal(await after.innerText(),report.readout);report.reopened=true;report.rendererErrors=errors;await fs.writeFile(path.join(art,'result.json'),JSON.stringify(report,null,2));console.log(report);
+}catch(e){console.error('QA stage failed:',e.message);if(page){console.log((await page.locator('body').innerText().catch(()=>'' )).slice(-2200));await page.screenshot({path:path.join(art,'qa-failure.png')}).catch(()=>{});}if(app)console.log(await app.evaluate(()=>globalThis.qaMetricResult).catch(()=>null));process.exitCode=1;}
+finally{if(app)await app.close().catch(()=>{});}

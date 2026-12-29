@@ -12,7 +12,7 @@ export function isWebResearchTool(name: string): name is WebTool {
 }
 
 export function isVerificationCommand(command: string): boolean {
-  return /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|verify|lint|typecheck|validate|smoke|build)[\w:-]*\b|\b(?:vitest|jest|pytest|tsc|eslint|curl|Invoke-WebRequest|Invoke-RestMethod)\b|\b(?:cargo|go|dotnet)\s+test\b|\bnode\s+--check\b|\bnode\s+(?:-e|--eval)\s+.*\b(?:assert|fetch|statusCode)\b|\b[^\s"']*(?:verify|check|test|spec|smoke|qa)[^\s"']*\.(?:[cm]?js|[cm]?ts|py)\b/i.test(command);
+  return /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|verify|lint|typecheck|validate|smoke|build)[\w:-]*\b|\b(?:vitest|jest|pytest|tsc|eslint|curl|Invoke-WebRequest|Invoke-RestMethod)\b|\b(?:cargo|go|dotnet)\s+test\b|\bnode\s+--check\b|\bnode\s+--test(?=\s|$)|\bnode\s+(?:-e|--eval)\s+.*\b(?:assert|fetch|statusCode)\b|\b[^\s"']*(?:verify|check|test|spec|smoke|qa)[^\s"']*\.(?:[cm]?js|[cm]?ts|py)\b/i.test(command);
 }
 
 export function masksFailure(command: string): boolean {

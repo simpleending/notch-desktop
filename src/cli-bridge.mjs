@@ -10,8 +10,9 @@ export function runCli(args, { cwd = process.cwd(), signal, onOutput, executable
   if (Object.keys(env).some(key => key !== 'HF_TOKEN') || (env.HF_TOKEN && !/^hf_[\w]{8,256}$/.test(env.HF_TOKEN))) throw new Error('Invalid model download environment.');
   if(!Number.isSafeInteger(timeout)||timeout<=0||timeout>24*3600000)throw new Error('Invalid local model operation timeout.');
   return new Promise((resolve, reject) => {
+    // A Node caller may also supply Electron. Never open a second app for a CLI request.
     const child = spawn(executable, [entry, ...args], { cwd, signal, windowsHide: true,
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/token|secret|password|api.?key/i.test(key))), ...env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/token|secret|password|api.?key/i.test(key))), ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '', failure;
     const fail = error => { failure ??= error; };
     const timer=setTimeout(()=>{fail(new Error('Local model operation timed out. Downloaded files are retained; retry to resume.'));child.kill();},timeout);

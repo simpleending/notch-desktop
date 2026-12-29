@@ -1,5 +1,6 @@
 import { readFile, writeFile, readdir, cp, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { installResponseMetricsMain } from './response-metrics-patch.mjs';
 import { patchFunction, patchClassMethod } from './bundle-patch.mjs';
 import { verifyProductMessages } from './ui-message-verification.mjs';
 import { patchWorkbenchRenderer, installWorkbenchAssets } from './workbench-patch.mjs';
@@ -46,6 +47,7 @@ export function patchSetupDocument(html) {
 }
 
 export async function installSetupRenderer(application, root) {
+  await installResponseMetricsMain(application);
   const preloadFile = path.join(application,'out/preload/index.cjs'), preload = await readFile(preloadFile,'utf8');
   const patchedPreload=patchModelPreload(preload);
   if(patchedPreload!==preload)await writeFile(preloadFile,patchedPreload);

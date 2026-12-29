@@ -16,13 +16,13 @@ import {
   selectModel,
   withSharedWorker,
   withTaskWorkspace
-} from "./chunk-KMCZ3J6B.js";
+} from "./chunk-SBM3LDAA.js";
 import {
   getConfigDir,
   isByokRef,
   ollamaContextLength,
   parseByokRef
-} from "./chunk-NCEPKQSN.js";
+} from "./chunk-IYY74LE6.js";
 import {
   Rollout
 } from "./chunk-S5MWOFHZ.js";
@@ -210,7 +210,7 @@ function isWebResearchTool(name) {
   return name === "web_search" || name === "web_fetch";
 }
 function isVerificationCommand(command) {
-  return /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|verify|lint|typecheck|validate|smoke|build)[\w:-]*\b|\b(?:vitest|jest|pytest|tsc|eslint|curl|Invoke-WebRequest|Invoke-RestMethod)\b|\b(?:cargo|go|dotnet)\s+test\b|\bnode\s+--check\b|\bnode\s+(?:-e|--eval)\s+.*\b(?:assert|fetch|statusCode)\b|\b[^\s"']*(?:verify|check|test|spec|smoke|qa)[^\s"']*\.(?:[cm]?js|[cm]?ts|py)\b/i.test(command);
+  return /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|check|verify|lint|typecheck|validate|smoke|build)[\w:-]*\b|\b(?:vitest|jest|pytest|tsc|eslint|curl|Invoke-WebRequest|Invoke-RestMethod)\b|\b(?:cargo|go|dotnet)\s+test\b|\bnode\s+--check\b|\bnode\s+--test(?=\s|$)|\bnode\s+(?:-e|--eval)\s+.*\b(?:assert|fetch|statusCode)\b|\b[^\s"']*(?:verify|check|test|spec|smoke|qa)[^\s"']*\.(?:[cm]?js|[cm]?ts|py)\b/i.test(command);
 }
 function masksFailure(command) {
   let quote = "";
@@ -2146,7 +2146,8 @@ ${bodySnippet}` : ""),
 
 // vendor/notch-cli/src/tools/browser.ts
 import { z as z13 } from "zod";
-var step = z13.object({ action: z13.enum(["click", "fill", "select", "press"]), selector: z13.string().min(1).max(500), value: z13.string().max(8e3).optional() });
+var stepValue = z13.string().refine((value) => value.length <= 8e3, "Maximum 8000 characters").describe("Up to 8000 characters.");
+var step = z13.object({ action: z13.enum(["click", "fill", "select", "press"]), selector: z13.string().min(1).max(500), value: stepValue.optional() });
 var readParameters = z13.object({ url: z13.string().max(8192), wait_for: z13.string().max(500).optional(), max_length: z13.number().int().min(500).max(3e4).default(16e3).optional() });
 var interactParameters = readParameters.extend({ steps: z13.array(step).min(1).max(8) });
 async function snapshot(page, limit) {
@@ -5346,7 +5347,15 @@ import { generateText as generateText3 } from "ai";
 function estimateTextTokens(text2) {
   if (!/[^\x00-\x7F]/.test(text2)) return Math.ceil(text2.length / 3);
   let nonAscii = 0;
-  for (const char of text2) if (char.charCodeAt(0) > 127) nonAscii++;
+  for (let i = 0; i < text2.length; i++) {
+    const unit = text2.charCodeAt(i);
+    if (unit <= 127) continue;
+    nonAscii++;
+    if (unit >= 55296 && unit <= 56319) {
+      const next = text2.charCodeAt(i + 1);
+      if (next >= 56320 && next <= 57343) i++;
+    }
+  }
   return Math.ceil((text2.length - nonAscii) / 3 + nonAscii);
 }
 function contextBudget(window, overhead = 0, outputLimit) {
@@ -6425,7 +6434,8 @@ async function runAgentLoopInternal(messages, config) {
     _fileVersions: /* @__PURE__ */ new Map()
   };
   const local = isLocalContext(config.modelId);
-  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest: local }));
+  const localRequest = local || ["__custom__", "lmstudio", "vllm"].includes(config.contextProvider ?? "") && ["localhost", "127.0.0.1", "[::1]"].includes(URL.parse(config.contextBaseUrl ?? "")?.hostname ?? "");
+  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest }));
   const tools = feedback.tools;
   for (const value of Object.values(tools)) {
     const original = asSchema(value.inputSchema);
@@ -6474,7 +6484,7 @@ async function runAgentLoopInternal(messages, config) {
     if (!automatic) contextBudget(contextWindow, overhead, outputLimit);
     await startColibri2(colibriModelId, automatic ? void 0 : config.contextWindow, config.toolContext.abortSignal, config.toolContext.log, useful);
     contextWindow = (await colibriStatus2()).contextWindow;
-    const { resolveByokModel } = await import("./byok-BLS35UIL.js");
+    const { resolveByokModel } = await import("./byok-QAGUSBQR.js");
     config.model = resolveByokModel({ provider: "colibri", model: colibriModelId, contextWindow }).model;
   }
   const strataId = config.strataModelId ?? (/^strata[/:]/.test(config.modelId ?? "") ? config.modelId.slice(7) : void 0);
@@ -6491,7 +6501,7 @@ async function runAgentLoopInternal(messages, config) {
     if (!useful) throw new Error("Instructions and tools exceed the Strata context limit.");
     const ready = await startStrata2(strataId, automatic ? void 0 : config.contextWindow, config.toolContext.abortSignal, useful);
     contextWindow = ready.contextWindow;
-    const { resolveByokModel } = await import("./byok-BLS35UIL.js");
+    const { resolveByokModel } = await import("./byok-QAGUSBQR.js");
     config.model = resolveByokModel({ provider: "strata", model: strataId, contextWindow }).model;
   }
   const fittedContext = fitContextWindow(contextWindow, overhead, outputLimit, config.contextWindows);
@@ -6606,6 +6616,7 @@ async function runAgentLoopInternal(messages, config) {
       await withRetry(async () => {
         fullText = "";
         let toolActivity = false;
+        config.onResponseStep?.();
         try {
           result = streamText2({
             // The stream consumer propagates failures; the SDK default also dumps raw requests to stderr.
@@ -6623,6 +6634,20 @@ async function runAgentLoopInternal(messages, config) {
             maxOutputTokens: Math.min(budget.output, remainingTokens)
           });
           for await (const event of result.stream) {
+            if (event.type === "finish-step") {
+              const perf = event.performance, count = event.usage?.outputTokens;
+              const raw = event.usage?.raw;
+              const confirmedZero = raw?.completion_tokens === 0 || raw?.output_tokens === 0 || raw?.eval_count === 0;
+              config.onResponseStep?.({
+                model: event.response?.modelId,
+                outputTokens: count === 0 && !confirmedZero ? void 0 : count,
+                responseMs: perf?.responseTimeMs,
+                firstOutputMs: perf?.timeToFirstOutputMs,
+                tokensPerSecond: perf?.outputTokensPerSecond,
+                // Buffered completions can be adapted to a single synthetic chunk.
+                streamed: !!perf?.timeBetweenOutputChunksMs
+              });
+            }
             if (String(event.type).startsWith("tool-")) toolActivity = true;
             if (event.type === "error") {
               const error = event.error instanceof Error ? event.error : new Error(String(event.error));
@@ -7575,6 +7600,8 @@ async function runDesktopTurn(turn) {
     return await runAgentLoop(turn.messages, {
       model: resolveModel(selection),
       modelId: selection.model,
+      contextProvider: provider,
+      contextBaseUrl: selection.baseUrl,
       contextWindows: turn.automaticContext ? turn.availableContextWindows?.filter((n) => n <= (turn.nativeContextWindow ?? 262144)) : void 0,
       refreshContextWindows: turn.automaticContext && turn.refreshContextWindows ? async () => (await turn.refreshContextWindows()).filter((n) => n <= (turn.nativeContextWindow ?? 262144)) : void 0,
       resolveContext: (contextWindow) => resolveModel({ ...selection, contextWindow }),
@@ -7595,6 +7622,7 @@ ${turn.instructions}` : ""),
       onToolCall: turn.onToolCall,
       onToolResult: turn.onToolResult,
       onUsage: turn.onUsage,
+      onResponseStep: turn.onResponseStep,
       maxOutputTokens: turn.maxOutputTokens,
       onCompact: turn.onCompact
     });

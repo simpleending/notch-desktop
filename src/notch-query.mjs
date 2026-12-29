@@ -1,3 +1,4 @@
+import { responseMeasurements } from './response-metrics.mjs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { runDesktopTurn, CheckpointManager } from '../vendor/notch-core/desktop-harness.js';
@@ -137,7 +138,8 @@ export class NotchQuery {
       ...(error ? { errors: [error.message || String(error)] } : {}),
       result: result?.text || '', num_turns: result?.iterations || 0,
       usage: result?.usage ? { input_tokens: result.usage.promptTokens, output_tokens: result.usage.completionTokens } : {},
-      duration_ms: this.active ? Date.now() - this.active.started : 0,
+      ...(this.active?.responseMetrics && !failed && !interrupted ? {notch_response_metrics:this.active.responseMetrics} : {}),
+      duration_ms: this.active ? Math.max(0,Math.round(performance.now() - this.active.startedAt)) : 0,
     }));
   }
   async consume(prompt) {
@@ -166,7 +168,7 @@ export class NotchQuery {
     const forwardAbort = () => controller.abort(outerSignal.reason);
     if (outerSignal?.aborted) forwardAbort(); else outerSignal?.addEventListener('abort', forwardAbort, { once: true });
     let finish; const finished = new Promise(resolve => { finish = resolve; });
-    this.active = { controller, finished, started: Date.now() };
+    this.active = { controller, finished, started: Date.now(), startedAt: performance.now() };
     this.emitState('running');
     const observations = []; let text = '', textId;
     const finishText = () => {
@@ -225,6 +227,7 @@ export class NotchQuery {
         },
         onToolCall: (name, args, id) => { finishText(); this.emit(this.envelope('assistant', { message: { role: 'assistant', content: [{ type: 'tool_use', id, name: toolNames[name] || name, input: wireInput(name, args) }] }, parent_tool_use_id: null })); },
         onToolResult: (_name, output, isError, id) => { this.emit(this.envelope('user', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: output, is_error: isError }] }, parent_tool_use_id: null })); },
+        onResponseStep: step => { this.active.responseMetrics = responseMeasurements(step); },
         onUsage: usage => {this.acceptUsage(usage);this.automation?.usage?.(usage);},
         onCompact: messages => this.host.archiveTranscript?.(this.id, messages) ?? Promise.resolve(),
         onLifecycle: async (event, payload) => {

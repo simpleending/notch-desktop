@@ -144,12 +144,13 @@ function ollamaFetch(baseUrl, options = {}) {
       if (frame.done && thinking) for (const id of responseCalls) thoughts.set(id, thinking);
       while (thoughts.size > 128) thoughts.delete(thoughts.keys().next().value);
       return {
+        ...typeof frame.model === "string" && frame.model ? { model: frame.model } : {},
         choices: [{ index: 0, [body.stream ? "delta" : "message"]: {
           role: "assistant",
           content: frame.message?.content || "",
           ...calls?.length ? { tool_calls: calls } : {}
         }, finish_reason: frame.done ? sawTools ? "tool_calls" : frame.done_reason === "length" ? "length" : "stop" : null }],
-        ...frame.done ? { usage: { prompt_tokens: frame.prompt_eval_count || 0, completion_tokens: frame.eval_count || 0 } } : {}
+        ...frame.done ? { usage: { prompt_tokens: frame.prompt_eval_count, completion_tokens: frame.eval_count } } : {}
       };
     };
     if (!body.stream) return Response.json(convert(await response.json()));

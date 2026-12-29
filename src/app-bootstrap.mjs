@@ -20,17 +20,27 @@ import { createRequire } from 'node:module';
 import { managedOllama, setManagedOllamaLauncher, withLocalInference, withManagedOllamaStart } from '../vendor/notch-core/desktop-harness.js';
 import { createQuietOllama } from './quiet-ollama.mjs';
 app.setName('notch');
-if (process.platform === 'win32') app.setAppUserModelId(JSON.parse(readFileSync(path.join(process.resourcesPath, 'product.json'), 'utf8')).appId);
-globalThis.__notchDiscovery = createStartupDiscovery();
 const requestedProfile = app.commandLine.getSwitchValue('user-data-dir');
-app.setPath('userData', requestedProfile ? path.resolve(requestedProfile) : path.join(app.getPath('appData'), 'com.freesyntax.notch.desktop'));
+const stableDataDirectory = 'com.freesyntax.notch.desktop';
+let dataDirectoryName = stableDataDirectory;
+if (process.platform === 'win32') {
+  const product = JSON.parse(readFileSync(path.join(process.resourcesPath, 'product.json'), 'utf8'));
+  if (!requestedProfile) {
+    const expected = product.channel === 'preview' ? `${stableDataDirectory}.preview` : stableDataDirectory;
+    if (product.dataDirectoryName !== expected || product.appId !== expected) throw new Error('Invalid packaged Windows profile namespace.');
+    dataDirectoryName = product.dataDirectoryName;
+  }
+  app.setAppUserModelId(product.appId);
+}
+globalThis.__notchDiscovery = createStartupDiscovery();
+app.setPath('userData', requestedProfile ? path.resolve(requestedProfile) : path.join(app.getPath('appData'), dataDirectoryName));
 globalThis.__notchProfileOverride = requestedProfile ? { directory: app.getPath('userData'), existed: existsSync(path.join(app.getPath('userData'), 'main.sqlite')) } : null;
 globalThis.__notchHost = createHost(app.getPath('userData'));
 const automationBackground = createAutomationBackground({app,BrowserWindow,Tray,Menu,directory:app.getPath('userData'),onHide:()=>globalThis.__notchHost.shutdownLocalModels(false)});
 globalThis.__notchHost.automationBackground = automationBackground;
 void app.whenReady().then(()=>automationBackground.start()).catch(error=>console.error('Background automations:',error.message));
 globalThis.__notchHost.automations.setNotifier(({title,body,sessionId})=>{
-  if(!Notification.isSupported())return;
+  if((process.platform==='win32'&&requestedProfile)||!Notification.isSupported())return;
   const notice=new Notification({title,body});notice.on('click',()=>{void revealAutomation(BrowserWindow,sessionId).catch(error=>console.error('Open automation:',error.message));});notice.show();
 });
 if(process.platform==='win32')setManagedOllamaLauncher(()=>{throw Error('The hidden local runtime is not ready. Retry loading the model.');});
