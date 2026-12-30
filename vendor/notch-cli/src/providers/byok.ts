@@ -17,6 +17,7 @@
  * Copyright 2026 Driftrail. Apache-2.0.
  */
 
+import { checkChatCatalog, isLoopback } from './chat-endpoint.js';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
@@ -325,6 +326,10 @@ export function listByokProviders(): ByokProvider[] {
   return BUILTIN_BYOK_PROVIDERS.filter((p) => p.id !== '__custom__');
 }
 
+function keySlot(id: string, baseUrl: string) {
+  return id === '__custom__' ? 'custom@' + baseUrl.replace(/\/+$/, '') : id;
+}
+
 function normalizeProviderId(id: string): string {
   return id === 'custom' ? '__custom__' : id;
 }
@@ -510,7 +515,7 @@ export function resolveByokModel(spec: ByokSpec): {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const synced = loadSyncedByokKeysSync();
     if (synced) {
-      const fromSync = synced.keys[providerInfo.id as keyof typeof synced.keys];
+      const fromSync = synced.keys[keySlot(providerInfo.id, baseUrl)];
       if (typeof fromSync === 'string' && fromSync.length > 0) apiKey = fromSync;
     }
   }
@@ -565,7 +570,9 @@ export function resolveByokModel(spec: ByokSpec): {
   }
 
   const provider = createOpenAI({
-    ...(providerInfo.id === 'ollama' ? { fetch: queuedLocalFetch(ollamaFetch(baseUrl, spec)) }
+    ...(['__custom__', 'vllm', 'lmstudio'].includes(providerInfo.id) && isLoopback(baseUrl)
+      ? { fetch: queuedLocalFetch(fetch) }
+      : providerInfo.id === 'ollama' ? { fetch: queuedLocalFetch(ollamaFetch(baseUrl, spec)) }
       : providerInfo.id === 'strata' ? { fetch: queuedLocalFetch(async (input, init) => {
         const { startStrata } = await import('./strata.js');
         const ready = await startStrata(modelId, spec.contextWindow, init?.signal ?? undefined);
@@ -617,7 +624,7 @@ export async function validateByokConfig(spec: ByokSpec): Promise<{ ok: boolean;
   }
   const apiKey = spec.apiKey
     ?? (providerInfo.apiKeyEnv ? process.env[providerInfo.apiKeyEnv] : undefined)
-    ?? loadSyncedByokKeysSync()?.keys[providerInfo.id as keyof import('../auth.js').SyncedByokKeys['keys']]
+    ?? loadSyncedByokKeysSync()?.keys[keySlot(providerInfo.id, baseUrl)]
     ?? providerInfo.fallbackApiKey;
   if (providerInfo.apiKeyEnv && !apiKey) {
     return {
@@ -649,6 +656,8 @@ export async function validateByokConfig(spec: ByokSpec): Promise<{ ok: boolean;
       const root = new URL(baseUrl).origin;
       const response = await fetch(`${root}/health`, { signal: AbortSignal.timeout(5000) });
       if (!response.ok) return { ok: false, error: `MLX server is not ready (HTTP ${response.status}). Run notch models install --runner mlx.` };
+    } else if (providerInfo.id === 'google' || providerInfo.id === '__custom__') {
+      await checkChatCatalog(baseUrl, spec.model || providerInfo.defaultModel, apiKey);
     } else if (providerInfo.id === 'openai' || providerInfo.id === 'anthropic') {
       const headers = new Headers({ ...providerInfo.headers, ...spec.headers });
       headers.set('Authorization', `Bearer ${apiKey}`);

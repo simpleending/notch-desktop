@@ -5,10 +5,16 @@ import type { ToolContext } from '../tools/types.js';
 export const executionContext = new AsyncLocalStorage<ToolContext>();
 const ownership = new AsyncLocalStorage<boolean>();
 export async function withLocalInference<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (ownership.getStore()) return operation();
+  if (ownership.getStore()) {
+    signal?.throwIfAborted();
+    return operation();
+  }
   const notify = executionContext.getStore()?.onQueue;
   const release = await acquireLease('local-inference', signal, waiting => notify?.(waiting ? 'Waiting for local model…' : null));
-  try { return await ownership.run(true, operation); } finally { await release(); }
+  try {
+    signal?.throwIfAborted();
+    return await ownership.run(true, operation);
+  } finally { await release(); }
 }
 
 /** Release between generations so a parent can await worker tools or approval without deadlocking. */
@@ -18,12 +24,17 @@ export function queuedLocalFetch(fetcher: typeof fetch): typeof fetch {
     const notify = executionContext.getStore()?.onQueue;
     const release = await acquireLease('local-inference', signal, waiting => notify?.(waiting ? 'Waiting for local model…' : null));
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    const finish = async () => { signal?.removeEventListener('abort', abort); await release(); };
+    let releasing: Promise<void> | undefined;
+    const finish = () => {
+      signal?.removeEventListener('abort', abort);
+      return releasing ??= release();
+    };
     const abort = () => { void (reader?.cancel(signal?.reason) ?? Promise.resolve()).catch(() => {}).finally(finish); };
     try {
       signal?.throwIfAborted();
       const response = await ownership.run(true, async () => {
         await executionContext.getStore()?.prepareLocalModel?.();
+        signal?.throwIfAborted();
         return fetcher(input, init);
       });
       if (!response.body) { await finish(); return response; }
@@ -34,9 +45,13 @@ export function queuedLocalFetch(fetcher: typeof fetch): typeof fetch {
         async pull(controller) {
           try {
             const result = await reader!.read();
-            if (result.done) { controller.close(); await finish(); }
+            if (result.done) { await finish(); controller.close(); }
             else controller.enqueue(result.value);
-          } catch (error) { controller.error(error); await reader!.cancel().catch(() => {}); await finish(); }
+          } catch (error) {
+            await reader!.cancel().catch(() => {});
+            await finish();
+            controller.error(error);
+          }
         },
         async cancel(reason) { try { await reader!.cancel(reason); } finally { await finish(); } },
       }, { highWaterMark: 0 });

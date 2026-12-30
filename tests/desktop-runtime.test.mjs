@@ -25,6 +25,19 @@ function turn(cwd, tools) {
     signal: AbortSignal.timeout(30000), checkpoints: new CheckpointManager(), approve: async () => false };
 }
 
+test('an explicit desktop model goes straight to chat without probing another endpoint', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    if (path === '/api/tags') return Response.json({ models: [] });
+    return Response.json({ message: { role: 'assistant', content: 'READY' }, done: true });
+  });
+  const result = await runDesktopTurn(turn(await fixture(t), ['Read']));
+  assert.equal(result.text, 'READY');
+  assert.deepEqual(requests, ['/api/chat']);
+});
+
 test('browser fill limits survive without a grammar that expands to 8000 repetitions', async t => {
   let schema;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
@@ -46,10 +59,15 @@ test('a failing node --test run cannot be reported as complete', async t => {
   delete process.env.NODE_TEST_CONTEXT;
   t.after(() => { if (parent !== undefined) process.env.NODE_TEST_CONTEXT = parent; });
   let calls = 0, failed = false;
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ message: calls++ ?
-    { role: 'assistant', content: 'All checks passed.' } :
-    { role: 'assistant', content: '', tool_calls: [{ function: { name: 'shell', arguments: { command: 'node --test' } } }] },
-    done: true, done_reason: 'stop' }));
+  t.mock.method(globalThis, 'fetch', async url => {
+    const endpoint = new URL(url).pathname;
+    if (endpoint === '/api/tags') return Response.json({ models: [] });
+    assert.equal(endpoint, '/api/chat');
+    return Response.json({ message: calls++ ?
+      { role: 'assistant', content: 'All checks passed.' } :
+      { role: 'assistant', content: '', tool_calls: [{ function: { name: 'shell', arguments: { command: 'node --test' } } }] },
+      done: true, done_reason: 'stop' });
+  });
   const res = await runDesktopTurn({ ...turn(cwd, ['Bash']), accessMode: 'full-access', maxIterations: 4,
     onToolResult: (name, text, error) => { failed = name === 'shell' && error && text.includes('deposit.test.cjs'); } });
   assert.equal(failed, true, 'The project test must actually run and fail.');
@@ -85,4 +103,27 @@ test('a local custom model gets fewer tools only in read-only mode', async t => 
   assert.equal(requests.length, 3);
   assert.deepEqual(requests[0], ['read', 'notch_tool_error']);
   assert(requests[1].includes('write') && requests[2].includes('write'));
+});
+
+test('small windows keep coding tools and project MCP when the bundled workbench catalog cannot fit', async t => {
+  const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    sent.push(JSON.parse(init.body).tools.map(tool => tool.function.name));
+    return Response.json({ message: { role: 'assistant', content: 'READY' }, done: true });
+  });
+  const server = (name, size) => {
+    const instance = new McpServer({ name, version: '1' });
+    instance.registerTool('inspect', { description: 'Read data. '.repeat(size), inputSchema: {} }, async () => ({ content: [] }));
+    return { type: 'sdk', instance };
+  };
+  for (const [contextWindow, size] of [[8192, 2400], [32768, 2400], [8192, 1]]) {
+    const mcpServers = { 'browser-use': server('browser-use', size), project: server('project', 1) };
+    const result = await runDesktopTurn({ ...turn(await fixture(t), ['Read']), contextWindow, mcpServers });
+    assert.equal(result.text, 'READY');
+    assert.ok(sent.at(-1).includes('read'));
+    assert.ok(sent.at(-1).includes('mcp__project__inspect'));
+    assert.equal(sent.at(-1).includes('mcp__browser-use__inspect'), contextWindow === 32768 || size === 1);
+  }
+  assert.equal(sent.length, 3);
 });

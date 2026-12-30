@@ -17,11 +17,11 @@ import {
   startColibri,
   stopColibri,
   validateColibri
-} from "./chunk-HH2P45EV.js";
+} from "./chunk-I7UEMO62.js";
 import "./chunk-S2VC66HG.js";
-import "./chunk-M6FOGWEU.js";
+import "./chunk-NOUU46VT.js";
 import "./chunk-CS6Q4K4N.js";
-import "./chunk-SWZ3JTKY.js";
+import "./chunk-OKUMNS2D.js";
 export {
   COLIBRI_DEFAULT_CONTEXT,
   COLIBRI_URL,

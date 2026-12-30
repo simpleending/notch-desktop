@@ -114,7 +114,7 @@ test('composer opens one ready list, selects a model, and remembers it without l
 test('management preserves tabs and context controls, and Back clears the search',async t=>{
   const {ui}=menu(t);
   await ui.settle();button(ui,'Manage models…').props.onClick();await ui.settle();
-  assert.deepEqual(ui.find(node=>node.props.role==='tab').map(content),['Installed','Hugging Face','OpenRouter','Colibri','Strata']);
+  assert.deepEqual(ui.find(node=>node.props.role==='tab').map(content),['Installed','Hugging Face','OpenRouter','APIs','Colibri','Strata']);
   button(ui,'OpenRouter').props.onClick();await ui.settle();
   assert.equal(ui.find(node=>node.props['aria-label']==='Context limit').length,1);
   ui.find(node=>node.type==='input'&&node.props.type==='search')[0].props.onChange({target:{value:'no match'}});await ui.settle();
@@ -200,9 +200,25 @@ test('local loading status names the model in its selector and clears after fail
  assert.equal(ui.find(node=>node.props.role==='status').length,0);
 });
 
+test('direct connections bypass download, local model loading and ejection',async t=>{
+  const row={...cloud,key:'google/gemini-fixture',provider:'google',connection:true,local:false,description:'Gemini'};
+  let chosen,loads=0;
+  const {ui}=menu(t,{state:async()=>({models:[local,row]}),runtime:async()=>{loads++;}},
+    {value:local.key,options:[...options,{value:row.key}],onSelect:key=>{chosen=key;}});
+  await ui.settle();
+  assert.equal(modelSource(row),'Cloud · Gemini');
+  assert.equal(needsLocalModelSetup({models:[row]}),true);
+  assert.equal(needsLocalModelSetup({models:[{...row,local:true}]}),false);
+  ui.find(node=>node.props.role==='option'&&node.props.title===row.key)[0].props.onClick();
+  await ui.settle();
+  assert.equal(chosen,row.key);
+  assert.equal(loads,0);
+});
+
 test('management settings still open directly on the existing tabs',async t=>{
   const {ui}=menu(t,{}, {manageOnly:true});await ui.settle();
-  assert.equal(ui.find(node=>node.props.role==='tab').length,5);
+  assert.equal(ui.find(node=>node.props.role==='tab').length,6);
+  assert(button(ui,'APIs'));
   assert.equal(button(ui,'← Back to models'),undefined);
 });
 

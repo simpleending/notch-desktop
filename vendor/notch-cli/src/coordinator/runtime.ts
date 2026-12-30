@@ -15,6 +15,7 @@
  * Copyright 2026 Driftrail. Apache-2.0.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ModelMessage } from 'ai';
 import type { SubagentResult } from '../agent/subagent.js';
 
@@ -41,22 +42,36 @@ export interface AgentRegistryEntry {
   startedAt: number;
 }
 
-/**
- * Module-scoped registry shared by the 3 coordinator tools and the loop hook.
- * Keyed by agentId.
- */
-const registry = new Map<string, AgentRegistryEntry>();
+type Registry = Map<string, AgentRegistryEntry>;
+const turns = new AsyncLocalStorage<Registry>();
+const standalone: Registry = new Map();
+const registry = () => turns.getStore() ?? standalone;
+
+/** Never deliver a worker result to a different turn, even after an error or a turn limit. */
+export function withCoordinator<T>(run: () => Promise<T>) {
+  const workers: Registry = new Map();
+  return turns.run(workers, async () => {
+    try { return await run(); }
+    finally {
+      for (const worker of workers.values()) {
+        if (!worker.result) worker.abortController.abort();
+      }
+      await Promise.allSettled([...workers.values()].map(worker => worker.completionPromise));
+      workers.clear();
+    }
+  });
+}
 
 export function registerAgent(entry: AgentRegistryEntry): void {
-  registry.set(entry.agentId, entry);
+  registry().set(entry.agentId, entry);
 }
 
 export function getAgent(agentId: string): AgentRegistryEntry | undefined {
-  return registry.get(agentId);
+  return registry().get(agentId);
 }
 
 export function clearRegistry(): void {
-  registry.clear();
+  registry().clear();
 }
 
 /**
@@ -65,7 +80,7 @@ export function clearRegistry(): void {
  */
 export function pendingCount(): number {
   let n = 0;
-  for (const entry of registry.values()) {
+  for (const entry of registry().values()) {
     if (!entry.delivered) n++;
   }
   return n;
@@ -75,7 +90,7 @@ export function pendingCount(): number {
  * List all registry entries (read-only snapshot, for diagnostics).
  */
 export function listAgents(): ReadonlyArray<AgentRegistryEntry> {
-  return Array.from(registry.values());
+  return Array.from(registry().values());
 }
 
 /**
@@ -134,7 +149,7 @@ export interface DeliveredCompletion {
  */
 export async function awaitOneCompletion(): Promise<DeliveredCompletion | null> {
   const pending: AgentRegistryEntry[] = [];
-  for (const entry of registry.values()) {
+  for (const entry of registry().values()) {
     if (!entry.delivered) pending.push(entry);
   }
   if (pending.length === 0) return null;

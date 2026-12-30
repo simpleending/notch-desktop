@@ -1,3 +1,4 @@
+import { createTeamBoard } from './team-board.mjs';
 import { uiMessage } from "./ui-messages.mjs";
 import { createWebSettings } from './web-settings-view.mjs';
 import { createPhoneSettings } from './phone-settings-view.mjs';
@@ -16,6 +17,7 @@ export async function openClonedProject(directory, localWorkspaceService, naviga
 }
 export function createNotchWorkbench(React, useTheme, primitives = {}) {
   const h = React.createElement;
+  const TeamBoard = createTeamBoard(React);
   const WebSettings = createWebSettings(React);
   const PhoneSettings = createPhoneSettings(React);
   const UpdateSettings = createUpdateSettings(React);
@@ -37,7 +39,7 @@ export function createNotchWorkbench(React, useTheme, primitives = {}) {
       return () => { alive = false; clearInterval(timer); };
     }, []);
     return h(React.Fragment,null,h('span', { className: 'notch-window-brand' }, h('img', { src: resolvedTheme.endsWith('-dark') ? darkWordmark : lightWordmark, alt: 'notch', width: 82, height: 25 }),
-      queued.length ? h('span', { role: 'status', className: 'notch-queue-status', title: 'Stop a waiting task from its chat.' }, `${queued.length} waiting · ${queued[0].message}`) : null),h(VoicePickerHost),primitives.GitHubHost ? h(primitives.GitHubHost) : null);
+      queued.length ? h('span', { role: 'status', className: 'notch-queue-status', title: 'Stop a waiting task from its chat.' }, `${queued.length} waiting · ${queued[0].message}`) : null),h(TeamBoard),h(VoicePickerHost),primitives.GitHubHost ? h(primitives.GitHubHost) : null);
   }
   function ThemeControls() {
     const { resolvedTheme, setThemeMode } = useTheme();

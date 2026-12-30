@@ -4,13 +4,14 @@ import os from "os";
 import path from "path";
 import { createHash, randomUUID } from "crypto";
 import { setTimeout as delay } from "timers/promises";
-async function retryFileOperation(operation) {
+async function retryFileOperation(operation, signal) {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       return await operation();
     } catch (error) {
       if (attempt >= 100 || !["EPERM", "EBUSY", "EACCES"].includes(error.code || "")) throw error;
-      await delay(10);
+      await delay(10, void 0, { signal });
     }
   }
 }
@@ -26,7 +27,7 @@ async function acquireLease(key, signal, onWait, directory = path.join(os.homedi
   await fs.writeFile(file, "", { flag: "wx", mode: 384 });
   const readNumber = async (ticket) => {
     try {
-      const raw = await retryFileOperation(() => fs.readFile(path.join(folder, ticket), "utf8")), value = Number(raw);
+      const raw = await retryFileOperation(() => fs.readFile(path.join(folder, ticket), "utf8"), signal), value = Number(raw);
       return raw && Number.isSafeInteger(value) && value > 0 ? value : void 0;
     } catch (error) {
       if (error.code === "ENOENT") return 0;
@@ -47,7 +48,7 @@ async function acquireLease(key, signal, onWait, directory = path.join(os.homedi
     const temporary = file + ".tmp";
     try {
       await fs.writeFile(temporary, String(number), { flag: "wx", mode: 384 });
-      await retryFileOperation(() => fs.rename(temporary, file));
+      await retryFileOperation(() => fs.rename(temporary, file), signal);
     } finally {
       await removeTicket(temporary);
     }
@@ -69,13 +70,17 @@ async function acquireLease(key, signal, onWait, directory = path.join(os.homedi
           continue;
         }
         const other = await readNumber(ticket);
-        if (other === void 0 || other > 0 && (other < number || other === number && ticket < name)) blocked = true;
+        if (other === void 0 || other > 0 && (other < number || other === number && ticket < name)) {
+          blocked = true;
+          break;
+        }
       }
       if (!blocked) {
         if (waiting) {
           waiting = false;
           onWait?.(false);
         }
+        signal?.throwIfAborted();
         return release;
       }
       if (!waiting) {

@@ -30,6 +30,14 @@ const orchestration = new Set(['task', 'task_changes', 'events', 'code_exec', 'c
 
 /** Serialize cooperating file operations, and reject writes based on an unread or stale file. */
 export async function guardedFileAccess(name: string, params: Record<string, any>, ctx: ToolContext, execute: () => Promise<ToolResult>): Promise<ToolResult> {
+  if (ctx.teamWorker && (name === 'grep' || name === 'glob')) {
+    const root = await canonical(ctx.cwd);
+    const relative = path.relative(root, await canonical(path.resolve(root, params.path || '.')));
+    if (path.isAbsolute(relative) || relative.split(path.sep).some(part => part === '..' || part.toLowerCase() === '.git') ||
+        (name === 'glob' && (params.pattern.includes('..') || path.isAbsolute(params.pattern)))) {
+      return { isError: true, content: 'Search within the selected project.' };
+    }
+  }
   if (orchestration.has(name)) return execute();
   const release = await acquireLease(ctx.taskWorkspace ? 'task-files:' + ctx.cwd : 'file-mutations', ctx.abortSignal, waiting => ctx.onQueue?.(waiting ? 'Waiting for file access…' : null));
   try {
@@ -39,7 +47,7 @@ export async function guardedFileAccess(name: string, params: Record<string, any
     if (['read', 'write', 'edit', 'notebook'].includes(name)) targets = [params.path];
     if (name === 'apply_patch') targets = parsePatch(params.input).flatMap(action => action.kind === 'update' && action.moveTo ? [action.target, action.moveTo] : [action.target]);
     const files = await Promise.all(targets.map(file => canonical(path.resolve(ctx.cwd, file))));
-    if (ctx.taskWorkspace) for (const file of files) {
+    if (ctx.taskWorkspace || ctx.teamWorker) for (const file of files) {
       const relative = path.relative(await canonical(ctx.cwd), file);
       if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || relative.split(path.sep).some(part => part.toLowerCase() === '.git')) return { isError: true, content: 'Use a path inside this task workspace. Use task_changes to inspect the original project.' };
     }

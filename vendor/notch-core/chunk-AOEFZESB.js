@@ -3,13 +3,13 @@ import {
 } from "./chunk-S2VC66HG.js";
 import {
   withLocalInference
-} from "./chunk-M6FOGWEU.js";
+} from "./chunk-NOUU46VT.js";
 import {
   markOwnedRuntime
 } from "./chunk-CS6Q4K4N.js";
 import {
   acquireLease
-} from "./chunk-SWZ3JTKY.js";
+} from "./chunk-OKUMNS2D.js";
 
 // vendor/notch-cli/src/providers/strata.ts
 import os from "os";

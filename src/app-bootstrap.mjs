@@ -93,6 +93,10 @@ app.whenReady().then(() => {
   });
   app.on('will-quit', () => globalThis.__notchHost.origin?.close());
   void globalThis.__notchHost.origin.status().catch(() => {});
+  globalThis.__notchHost.chooseTeamDirectory=async()=>{
+    const selection=await dialog.showOpenDialog({title:'Choose a local project for your team',properties:['openDirectory']});
+    return selection.canceled?undefined:selection.filePaths[0];
+  };
   registerModelIpc(ipcMain,globalThis.__notchHost);
   const enginePoll=setInterval(()=>{void globalThis.__notchHost.modelManager.checkEngineUpdates().catch(()=>{});},24*60*60*1000);enginePoll.unref();
   void globalThis.__notchHost.modelManager.checkEngineUpdates().catch(()=>{});

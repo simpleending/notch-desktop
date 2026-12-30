@@ -4,12 +4,13 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-async function retryFileOperation<T>(operation: () => Promise<T>) {
+async function retryFileOperation<T>(operation: () => Promise<T>, signal?: AbortSignal) {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try { return await operation(); }
     catch (error) {
       if (attempt >= 100 || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
-      await delay(10);
+      await delay(10, undefined, { signal });
     }
   }
 }
@@ -25,7 +26,7 @@ export async function acquireLease(key: string, signal?: AbortSignal, onWait?: (
   await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
   const readNumber = async (ticket: string): Promise<number | undefined> => {
     try {
-      const raw = await retryFileOperation(() => fs.readFile(path.join(folder, ticket), 'utf8')), value = Number(raw);
+      const raw = await retryFileOperation(() => fs.readFile(path.join(folder, ticket), 'utf8'), signal), value = Number(raw);
       return raw && Number.isSafeInteger(value) && value > 0 ? value : undefined;
     }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
@@ -44,7 +45,7 @@ export async function acquireLease(key: string, signal?: AbortSignal, onWait?: (
     const number = Math.max(0, ...(await Promise.all(existing.map(readNumber))).map(value => value ?? 0)) + 1;
     if (!Number.isSafeInteger(number)) throw new Error('Invalid coordination ticket; no operation was started.');
     const temporary = file + '.tmp';
-    try { await fs.writeFile(temporary, String(number), { flag: 'wx', mode: 0o600 }); await retryFileOperation(() => fs.rename(temporary, file)); }
+    try { await fs.writeFile(temporary, String(number), { flag: 'wx', mode: 0o600 }); await retryFileOperation(() => fs.rename(temporary, file), signal); }
     finally { await removeTicket(temporary); }
     while (true) {
       signal?.throwIfAborted();
@@ -57,9 +58,16 @@ export async function acquireLease(key: string, signal?: AbortSignal, onWait?: (
         try { process.kill(pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') alive = false; }
         if (!alive) { await removeTicket(path.join(folder, ticket)); continue; }
         const other = await readNumber(ticket);
-        if (other === undefined || (other > 0 && (other < number || (other === number && ticket < name)))) blocked = true;
+        if (other === undefined || (other > 0 && (other < number || (other === number && ticket < name)))) {
+          blocked = true;
+          break; // One predecessor is enough. Recheck the full set before admitting the worker.
+        }
       }
-      if (!blocked) { if (waiting) { waiting = false; onWait?.(false); } return release; }
+      if (!blocked) {
+        if (waiting) { waiting = false; onWait?.(false); }
+        signal?.throwIfAborted();
+        return release;
+      }
       if (!waiting) { waiting = true; onWait?.(true); }
       await delay(50, undefined, { signal });
     }

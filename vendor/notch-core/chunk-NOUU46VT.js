@@ -1,16 +1,20 @@
 import {
   acquireLease
-} from "./chunk-SWZ3JTKY.js";
+} from "./chunk-OKUMNS2D.js";
 
 // vendor/notch-cli/src/concurrency/local-inference.ts
 import { AsyncLocalStorage } from "async_hooks";
 var executionContext = new AsyncLocalStorage();
 var ownership = new AsyncLocalStorage();
 async function withLocalInference(operation, signal) {
-  if (ownership.getStore()) return operation();
+  if (ownership.getStore()) {
+    signal?.throwIfAborted();
+    return operation();
+  }
   const notify = executionContext.getStore()?.onQueue;
   const release = await acquireLease("local-inference", signal, (waiting) => notify?.(waiting ? "Waiting for local model\u2026" : null));
   try {
+    signal?.throwIfAborted();
     return await ownership.run(true, operation);
   } finally {
     await release();
@@ -22,9 +26,10 @@ function queuedLocalFetch(fetcher) {
     const notify = executionContext.getStore()?.onQueue;
     const release = await acquireLease("local-inference", signal, (waiting) => notify?.(waiting ? "Waiting for local model\u2026" : null));
     let reader;
-    const finish = async () => {
+    let releasing;
+    const finish = () => {
       signal?.removeEventListener("abort", abort);
-      await release();
+      return releasing ??= release();
     };
     const abort = () => {
       void (reader?.cancel(signal?.reason) ?? Promise.resolve()).catch(() => {
@@ -34,6 +39,7 @@ function queuedLocalFetch(fetcher) {
       signal?.throwIfAborted();
       const response = await ownership.run(true, async () => {
         await executionContext.getStore()?.prepareLocalModel?.();
+        signal?.throwIfAborted();
         return fetcher(input, init);
       });
       if (!response.body) {
@@ -51,14 +57,14 @@ function queuedLocalFetch(fetcher) {
           try {
             const result = await reader.read();
             if (result.done) {
-              controller.close();
               await finish();
+              controller.close();
             } else controller.enqueue(result.value);
           } catch (error) {
-            controller.error(error);
             await reader.cancel().catch(() => {
             });
             await finish();
+            controller.error(error);
           }
         },
         async cancel(reason) {

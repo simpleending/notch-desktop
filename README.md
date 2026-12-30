@@ -6,7 +6,7 @@
 
 # Your code. Your models.
 
-notch by FreeSyntax is a free coding workspace for working with AI on your own terms. Run open models on your computer, or connect OpenRouter with your own API key. No FreeSyntax account, website, or hosted backend is required. GitHub sign-in, repository cloning and Git operations run on your device and connect directly to GitHub or your configured remote.
+notch by FreeSyntax is a free coding workspace for working with AI on your own terms. Run open models on your computer or connect OpenRouter, OpenAI, Anthropic, Gemini or a Chat Completions server. No FreeSyntax account, website, or hosted backend is required. GitHub sign-in, repository cloning and Git operations run on your device and connect directly to GitHub or your configured remote.
 
 **[FreeSyntax website](https://freesyntax.dev/)** · **[Download for Windows](https://github.com/simpleending/notch-desktop/releases/latest)** · [Get the CLI](https://www.npmjs.com/package/@freesyntax/notch-cli)
 
@@ -28,6 +28,23 @@ Windows releases check GitHub for new stable versions after opening, download up
 - **Work your way.** Choose dark or light mode, adjust the text, and search your project’s files.
 - **Acknowledge task failures.** Opening a task clears its red failure badge while keeping the error in the conversation. A new failure can show a new badge.
 - **Keep knowledge and sites locally.** Knowledge Center saves searchable text notes and imports Markdown, text, CSV and JSON files. Sites saves HTML drafts with an offline static preview and HTML export. Both work without an account, keep drafts across restarts, and store their data in your device’s notch profile. Extensions opens the local extension manager; Workspace Index describes the automatic local file search.
+
+## Work with a team
+
+Choose **Teams** in the title bar, set your limits and select a project folder. Give each worker one task. For example, ask one to find where a quote is rounded and another to check the tests for fractional cents. Open a pane to read the conversation, reply or delegate a follow-up. Delegation includes the first 1,500 characters of the selected answer.
+
+- **Choose a layout.** Show 2, 4, 6, 9 or 12 workers. Local models take turns. Cloud workers can run in parallel up to your limit and available memory. Pause interrupts the current attempt. Resume retries it.
+- **Review edits.** Workers start with read access. In a Git project you can opt into a private checkout. Choose **Review changes**, then **Apply reviewed changes**. If the original files changed, compare the checkout with your project before reconciling. Run tests in your normal chat or terminal. Team edits are separate from chat Undo.
+- **Plan before running.** Choose a local worker and select **Paste a plan** or **Ask another model to plan**. A cloud planner such as Claude sees the submitted task and any delegated excerpt. Review the plan before starting local execution. A cloud worker can also see files it reads and your follow-ups.
+- **Control usage.** Set cloud request limits for the team and each worker. Dollar estimates use the price per million tokens you enter. Use the higher of the input and output rates. Your provider determines the bill.
+
+**Hide** keeps the workers running. End the team when you are finished. Copy any private checkout paths you still need before dismissal. Closing to the system tray pauses local workers. Quitting Notch ends the team session.
+
+## Connect a provider
+
+Open **Manage models**. Choose **OpenRouter** to browse its catalog, or **APIs** for OpenAI Responses, Anthropic Messages, Google Gemini or a server compatible with Chat Completions. Enter the model ID and your API key. For a custom server, enter the API root including its version path, for example `http://127.0.0.1:8080/v1`. The server must list the model at `/models` and support tools. Use HTTPS for remote servers.
+
+After connecting, pick the model from the composer. Notch encrypts saved credentials with the operating system when available. If secure storage is unavailable, credentials stay in memory for the current session. API usage is billed separately from chat subscriptions.
 
 ## GitHub and Git remotes
 
@@ -81,7 +98,7 @@ Away from that Wi-Fi, choose an address you already host (Tailscale, Caddy, or y
 
 1. Download the Windows installer from the [latest release](https://github.com/simpleending/notch-desktop/releases/latest), then open **notch** from your Start menu.
 2. Open a project folder.
-3. Choose a local model, download one from Hugging Face, or connect your OpenRouter API key. In Hugging Face, click a model's download arrow, review its size and memory requirements, then choose **Download model**. notch installs the required runtime and model files and checks coding tools; progress and errors appear in the picker. When ready, choose **Show installed models** and select it. The model loads when you send a message.
+3. Choose a local model, download one from Hugging Face, or connect your preferred provider. In Hugging Face, click a model's download arrow, review its size and memory requirements, then choose **Download model**. notch installs the required runtime and model files and checks coding tools; progress and errors appear in the picker. When ready, choose **Show installed models** and select it. The model loads when you send a message.
 4. Try “Explain how this project works,” then review any changes before approving them.
 
 Local models need enough memory to run. Cloud models use your provider’s pricing and receive the project content included in your request. Your API keys are kept out of saved conversations.

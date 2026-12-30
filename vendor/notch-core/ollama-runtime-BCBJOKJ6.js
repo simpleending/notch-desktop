@@ -6,9 +6,9 @@ import {
   setManagedOllamaLauncher,
   versionAtLeast,
   withManagedOllamaStart
-} from "./chunk-PUZERE5T.js";
+} from "./chunk-M63AS5DW.js";
 import "./chunk-CS6Q4K4N.js";
-import "./chunk-SWZ3JTKY.js";
+import "./chunk-OKUMNS2D.js";
 export {
   MANAGED_OLLAMA_HOST,
   daemonVersion,

@@ -5,7 +5,7 @@ import {
   loadSyncedByokKeys,
   parseByokRef,
   resolveByokModel
-} from "./chunk-IYY74LE6.js";
+} from "./chunk-JKBD7BXM.js";
 import {
   listModels,
   showModel
@@ -16,7 +16,7 @@ import {
 } from "./chunk-RKXQ4ULC.js";
 import {
   acquireLease
-} from "./chunk-SWZ3JTKY.js";
+} from "./chunk-OKUMNS2D.js";
 
 // vendor/notch-cli/src/config.ts
 import fs4 from "fs/promises";
@@ -964,7 +964,585 @@ import path3 from "path";
 import os2 from "os";
 import { createHash, randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { promisify } from "util";
+import { promisify, stripVTControlCharacters } from "util";
+
+// vendor/notch-cli/src/ui/themes.ts
+import chalk from "chalk";
+var defaultTheme = {
+  name: "Default",
+  description: "FreeSyntax \u2014 silver, white, monochrome",
+  brand: chalk.hex("#D4D4D4"),
+  // silver (banner uses gradient override)
+  mascot: chalk.hex("#AAAAAA"),
+  // medium gray mantis
+  mascotAccent: chalk.hex("#FFFFFF"),
+  // white eyes
+  tagline: chalk.hex("#777777"),
+  // muted gray
+  prompt: chalk.hex("#CCCCCC"),
+  // silver prompt
+  border: chalk.hex("#444444"),
+  // dark border
+  dim: chalk.hex("#666666"),
+  // muted text
+  text: chalk.hex("#D4D4D4"),
+  // silver body text
+  bold: chalk.hex("#FFFFFF").bold,
+  // pure white emphasis
+  success: chalk.green,
+  warning: chalk.yellow,
+  error: chalk.red,
+  info: chalk.hex("#BBBBBB"),
+  // light gray info
+  toolName: chalk.hex("#AAAAAA"),
+  toolArgs: chalk.hex("#777777"),
+  toolResult: chalk.hex("#555555"),
+  diffAdd: chalk.green,
+  diffRemove: chalk.red,
+  diffHeader: chalk.hex("#CCCCCC"),
+  mdH1: chalk.hex("#FFFFFF").bold,
+  mdH2: chalk.hex("#D4D4D4"),
+  mdH3: chalk.hex("#AAAAAA"),
+  mdCode: chalk.hex("#BBBBBB"),
+  mdInlineCode: chalk.hex("#CCCCCC"),
+  mdLink: chalk.hex("#D4D4D4").underline,
+  meterLow: chalk.green,
+  meterMid: chalk.yellow,
+  meterHigh: chalk.red
+};
+var interstellarTheme = {
+  name: "Interstellar",
+  description: "Deep space amber \u2014 Endurance control panels",
+  brand: chalk.hex("#FFB347"),
+  // warm amber (instrument readout)
+  mascot: chalk.hex("#4A90D9"),
+  // pale blue (frozen clouds)
+  mascotAccent: chalk.hex("#FFD700"),
+  // gold (Gargantua light)
+  tagline: chalk.hex("#708090"),
+  // slate gray (ship hull)
+  prompt: chalk.hex("#FFB347"),
+  border: chalk.hex("#3A3A3A"),
+  // dark hull metal
+  dim: chalk.hex("#5C5C5C"),
+  text: chalk.hex("#D4D4D4"),
+  // cool white (display text)
+  bold: chalk.hex("#FFFFFF").bold,
+  success: chalk.hex("#7CFC00"),
+  // "CASE: All systems nominal"
+  warning: chalk.hex("#FFB347"),
+  // amber warning
+  error: chalk.hex("#FF4444"),
+  // critical alert
+  info: chalk.hex("#4A90D9"),
+  // blue data readout
+  toolName: chalk.hex("#FFB347"),
+  toolArgs: chalk.hex("#708090"),
+  toolResult: chalk.hex("#5C5C5C"),
+  diffAdd: chalk.hex("#7CFC00"),
+  diffRemove: chalk.hex("#FF4444"),
+  diffHeader: chalk.hex("#FFB347"),
+  mdH1: chalk.hex("#FFB347").bold,
+  mdH2: chalk.hex("#4A90D9"),
+  mdH3: chalk.hex("#708090"),
+  mdCode: chalk.hex("#FFD700"),
+  mdInlineCode: chalk.hex("#FFB347"),
+  mdLink: chalk.hex("#4A90D9").underline,
+  meterLow: chalk.hex("#4A90D9"),
+  meterMid: chalk.hex("#FFB347"),
+  meterHigh: chalk.hex("#FF4444")
+};
+var spaceGrayTheme = {
+  name: "Space Gray",
+  description: "Apple minimalism \u2014 silver, cool gray, ice blue",
+  brand: chalk.hex("#A2AAAD"),
+  // apple silver
+  mascot: chalk.hex("#86868B"),
+  // space gray
+  mascotAccent: chalk.hex("#0071E3"),
+  // apple blue
+  tagline: chalk.hex("#6E6E73"),
+  // secondary gray
+  prompt: chalk.hex("#A2AAAD"),
+  border: chalk.hex("#3A3A3C"),
+  // dark separator
+  dim: chalk.hex("#6E6E73"),
+  text: chalk.hex("#E5E5EA"),
+  // system gray 6
+  bold: chalk.hex("#F5F5F7").bold,
+  // near white
+  success: chalk.hex("#30D158"),
+  // apple green
+  warning: chalk.hex("#FFD60A"),
+  // apple yellow
+  error: chalk.hex("#FF453A"),
+  // apple red
+  info: chalk.hex("#0A84FF"),
+  // apple blue
+  toolName: chalk.hex("#A2AAAD"),
+  toolArgs: chalk.hex("#6E6E73"),
+  toolResult: chalk.hex("#48484A"),
+  diffAdd: chalk.hex("#30D158"),
+  diffRemove: chalk.hex("#FF453A"),
+  diffHeader: chalk.hex("#0A84FF"),
+  mdH1: chalk.hex("#F5F5F7").bold,
+  mdH2: chalk.hex("#0A84FF"),
+  mdH3: chalk.hex("#A2AAAD"),
+  mdCode: chalk.hex("#BF5AF2"),
+  // apple purple for code
+  mdInlineCode: chalk.hex("#BF5AF2"),
+  mdLink: chalk.hex("#0A84FF").underline,
+  meterLow: chalk.hex("#30D158"),
+  meterMid: chalk.hex("#FFD60A"),
+  meterHigh: chalk.hex("#FF453A")
+};
+var cyberpunkTheme = {
+  name: "Cyberpunk",
+  description: "Neon pink & cyan \u2014 Night City terminal",
+  brand: chalk.hex("#FF2079"),
+  // hot pink
+  mascot: chalk.hex("#00FFFF"),
+  // electric cyan
+  mascotAccent: chalk.hex("#FF2079"),
+  // hot pink eyes
+  tagline: chalk.hex("#9D00FF"),
+  // deep violet
+  prompt: chalk.hex("#FF2079"),
+  border: chalk.hex("#1A1A2E"),
+  dim: chalk.hex("#4A4A6A"),
+  text: chalk.hex("#E0E0FF"),
+  bold: chalk.hex("#FFFFFF").bold,
+  success: chalk.hex("#00FF41"),
+  // matrix green
+  warning: chalk.hex("#FFFF00"),
+  // neon yellow
+  error: chalk.hex("#FF0000"),
+  info: chalk.hex("#00FFFF"),
+  toolName: chalk.hex("#FF2079"),
+  toolArgs: chalk.hex("#9D00FF"),
+  toolResult: chalk.hex("#4A4A6A"),
+  diffAdd: chalk.hex("#00FF41"),
+  diffRemove: chalk.hex("#FF0000"),
+  diffHeader: chalk.hex("#FF2079"),
+  mdH1: chalk.hex("#FF2079").bold,
+  mdH2: chalk.hex("#00FFFF"),
+  mdH3: chalk.hex("#9D00FF"),
+  mdCode: chalk.hex("#00FF41"),
+  mdInlineCode: chalk.hex("#00FFFF"),
+  mdLink: chalk.hex("#9D00FF").underline,
+  meterLow: chalk.hex("#00FF41"),
+  meterMid: chalk.hex("#FFFF00"),
+  meterHigh: chalk.hex("#FF0000")
+};
+var auroraTheme = {
+  name: "Aurora",
+  description: "Northern lights \u2014 teal, violet, polar green",
+  brand: chalk.hex("#7FFFD4"),
+  // aquamarine
+  mascot: chalk.hex("#00CED1"),
+  // dark turquoise
+  mascotAccent: chalk.hex("#DA70D6"),
+  // orchid
+  tagline: chalk.hex("#9370DB"),
+  // medium purple
+  prompt: chalk.hex("#7FFFD4"),
+  border: chalk.hex("#2F4F4F"),
+  // dark slate
+  dim: chalk.hex("#5F9EA0"),
+  // cadet blue
+  text: chalk.hex("#E0FFFF"),
+  // light cyan
+  bold: chalk.hex("#F0FFFF").bold,
+  success: chalk.hex("#00FA9A"),
+  // medium spring green
+  warning: chalk.hex("#DDA0DD"),
+  // plum
+  error: chalk.hex("#FF6B6B"),
+  info: chalk.hex("#87CEEB"),
+  // sky blue
+  toolName: chalk.hex("#7FFFD4"),
+  toolArgs: chalk.hex("#5F9EA0"),
+  toolResult: chalk.hex("#2F4F4F"),
+  diffAdd: chalk.hex("#00FA9A"),
+  diffRemove: chalk.hex("#FF6B6B"),
+  diffHeader: chalk.hex("#DA70D6"),
+  mdH1: chalk.hex("#7FFFD4").bold,
+  mdH2: chalk.hex("#DA70D6"),
+  mdH3: chalk.hex("#87CEEB"),
+  mdCode: chalk.hex("#00CED1"),
+  mdInlineCode: chalk.hex("#7FFFD4"),
+  mdLink: chalk.hex("#DA70D6").underline,
+  meterLow: chalk.hex("#00FA9A"),
+  meterMid: chalk.hex("#DDA0DD"),
+  meterHigh: chalk.hex("#FF6B6B")
+};
+var solarizedTheme = {
+  name: "Solarized",
+  description: "Solarized Dark \u2014 warm, precise, classic dev palette",
+  brand: chalk.hex("#268BD2"),
+  // blue
+  mascot: chalk.hex("#859900"),
+  // green
+  mascotAccent: chalk.hex("#B58900"),
+  // yellow
+  tagline: chalk.hex("#2AA198"),
+  // cyan
+  prompt: chalk.hex("#268BD2"),
+  border: chalk.hex("#073642"),
+  // base02
+  dim: chalk.hex("#586E75"),
+  // base01
+  text: chalk.hex("#839496"),
+  // base0
+  bold: chalk.hex("#93A1A1").bold,
+  // base1
+  success: chalk.hex("#859900"),
+  warning: chalk.hex("#B58900"),
+  error: chalk.hex("#DC322F"),
+  info: chalk.hex("#2AA198"),
+  toolName: chalk.hex("#268BD2"),
+  toolArgs: chalk.hex("#586E75"),
+  toolResult: chalk.hex("#073642"),
+  diffAdd: chalk.hex("#859900"),
+  diffRemove: chalk.hex("#DC322F"),
+  diffHeader: chalk.hex("#268BD2"),
+  mdH1: chalk.hex("#93A1A1").bold,
+  mdH2: chalk.hex("#268BD2"),
+  mdH3: chalk.hex("#2AA198"),
+  mdCode: chalk.hex("#859900"),
+  mdInlineCode: chalk.hex("#2AA198"),
+  mdLink: chalk.hex("#268BD2").underline,
+  meterLow: chalk.hex("#859900"),
+  meterMid: chalk.hex("#B58900"),
+  meterHigh: chalk.hex("#DC322F")
+};
+var draculaTheme = {
+  name: "Dracula",
+  description: "Dracula \u2014 purple, pink, green on charcoal",
+  brand: chalk.hex("#BD93F9"),
+  // purple
+  mascot: chalk.hex("#50FA7B"),
+  // green
+  mascotAccent: chalk.hex("#FF79C6"),
+  // pink
+  tagline: chalk.hex("#6272A4"),
+  // comment gray
+  prompt: chalk.hex("#BD93F9"),
+  border: chalk.hex("#44475A"),
+  // current line
+  dim: chalk.hex("#6272A4"),
+  // comment
+  text: chalk.hex("#F8F8F2"),
+  // foreground
+  bold: chalk.hex("#F8F8F2").bold,
+  success: chalk.hex("#50FA7B"),
+  warning: chalk.hex("#F1FA8C"),
+  // yellow
+  error: chalk.hex("#FF5555"),
+  info: chalk.hex("#8BE9FD"),
+  // cyan
+  toolName: chalk.hex("#BD93F9"),
+  toolArgs: chalk.hex("#6272A4"),
+  toolResult: chalk.hex("#44475A"),
+  diffAdd: chalk.hex("#50FA7B"),
+  diffRemove: chalk.hex("#FF5555"),
+  diffHeader: chalk.hex("#FF79C6"),
+  mdH1: chalk.hex("#FF79C6").bold,
+  mdH2: chalk.hex("#BD93F9"),
+  mdH3: chalk.hex("#8BE9FD"),
+  mdCode: chalk.hex("#50FA7B"),
+  mdInlineCode: chalk.hex("#F1FA8C"),
+  mdLink: chalk.hex("#8BE9FD").underline,
+  meterLow: chalk.hex("#50FA7B"),
+  meterMid: chalk.hex("#F1FA8C"),
+  meterHigh: chalk.hex("#FF5555")
+};
+var monokaiTheme = {
+  name: "Monokai",
+  description: "Monokai Pro \u2014 vivid on dark, a classic",
+  brand: chalk.hex("#A6E22E"),
+  // green
+  mascot: chalk.hex("#66D9EF"),
+  // blue
+  mascotAccent: chalk.hex("#F92672"),
+  // pink
+  tagline: chalk.hex("#75715E"),
+  // comment
+  prompt: chalk.hex("#A6E22E"),
+  border: chalk.hex("#3E3D32"),
+  dim: chalk.hex("#75715E"),
+  text: chalk.hex("#F8F8F2"),
+  bold: chalk.hex("#F8F8F2").bold,
+  success: chalk.hex("#A6E22E"),
+  warning: chalk.hex("#E6DB74"),
+  // yellow
+  error: chalk.hex("#F92672"),
+  info: chalk.hex("#66D9EF"),
+  toolName: chalk.hex("#A6E22E"),
+  toolArgs: chalk.hex("#75715E"),
+  toolResult: chalk.hex("#3E3D32"),
+  diffAdd: chalk.hex("#A6E22E"),
+  diffRemove: chalk.hex("#F92672"),
+  diffHeader: chalk.hex("#66D9EF"),
+  mdH1: chalk.hex("#F92672").bold,
+  mdH2: chalk.hex("#A6E22E"),
+  mdH3: chalk.hex("#66D9EF"),
+  mdCode: chalk.hex("#E6DB74"),
+  mdInlineCode: chalk.hex("#A6E22E"),
+  mdLink: chalk.hex("#66D9EF").underline,
+  meterLow: chalk.hex("#A6E22E"),
+  meterMid: chalk.hex("#E6DB74"),
+  meterHigh: chalk.hex("#F92672")
+};
+var oceanTheme = {
+  name: "Ocean",
+  description: "Deep sea \u2014 midnight blue, bioluminescent glow",
+  brand: chalk.hex("#00B4D8"),
+  // cerulean
+  mascot: chalk.hex("#0077B6"),
+  // deep blue
+  mascotAccent: chalk.hex("#90E0EF"),
+  // light blue (bioluminescent)
+  tagline: chalk.hex("#023E8A"),
+  // navy
+  prompt: chalk.hex("#00B4D8"),
+  border: chalk.hex("#03045E"),
+  // deep navy
+  dim: chalk.hex("#0077B6"),
+  text: chalk.hex("#CAF0F8"),
+  // lightest blue
+  bold: chalk.hex("#CAF0F8").bold,
+  success: chalk.hex("#2DC653"),
+  // kelp green
+  warning: chalk.hex("#F4A261"),
+  // sandy
+  error: chalk.hex("#E76F51"),
+  // coral
+  info: chalk.hex("#90E0EF"),
+  toolName: chalk.hex("#00B4D8"),
+  toolArgs: chalk.hex("#0077B6"),
+  toolResult: chalk.hex("#03045E"),
+  diffAdd: chalk.hex("#2DC653"),
+  diffRemove: chalk.hex("#E76F51"),
+  diffHeader: chalk.hex("#00B4D8"),
+  mdH1: chalk.hex("#90E0EF").bold,
+  mdH2: chalk.hex("#00B4D8"),
+  mdH3: chalk.hex("#0077B6"),
+  mdCode: chalk.hex("#90E0EF"),
+  mdInlineCode: chalk.hex("#00B4D8"),
+  mdLink: chalk.hex("#90E0EF").underline,
+  meterLow: chalk.hex("#00B4D8"),
+  meterMid: chalk.hex("#F4A261"),
+  meterHigh: chalk.hex("#E76F51")
+};
+var emberTheme = {
+  name: "Ember",
+  description: "Fire forged \u2014 charcoal, ember orange, flame red",
+  brand: chalk.hex("#FF6B35"),
+  // flame orange
+  mascot: chalk.hex("#D62828"),
+  // deep red
+  mascotAccent: chalk.hex("#FFD166"),
+  // bright flame
+  tagline: chalk.hex("#8B4513"),
+  // saddle brown
+  prompt: chalk.hex("#FF6B35"),
+  border: chalk.hex("#2B2B2B"),
+  // charcoal
+  dim: chalk.hex("#6B3A2A"),
+  text: chalk.hex("#F4E4C1"),
+  // warm parchment
+  bold: chalk.hex("#FFF5E1").bold,
+  success: chalk.hex("#FFD166"),
+  // bright flame = success
+  warning: chalk.hex("#FF6B35"),
+  error: chalk.hex("#D62828"),
+  info: chalk.hex("#F4845F"),
+  // soft coral
+  toolName: chalk.hex("#FF6B35"),
+  toolArgs: chalk.hex("#6B3A2A"),
+  toolResult: chalk.hex("#2B2B2B"),
+  diffAdd: chalk.hex("#FFD166"),
+  diffRemove: chalk.hex("#D62828"),
+  diffHeader: chalk.hex("#FF6B35"),
+  mdH1: chalk.hex("#FF6B35").bold,
+  mdH2: chalk.hex("#F4845F"),
+  mdH3: chalk.hex("#8B4513"),
+  mdCode: chalk.hex("#FFD166"),
+  mdInlineCode: chalk.hex("#FF6B35"),
+  mdLink: chalk.hex("#F4845F").underline,
+  meterLow: chalk.hex("#FFD166"),
+  meterMid: chalk.hex("#FF6B35"),
+  meterHigh: chalk.hex("#D62828")
+};
+var ghostTheme = {
+  name: "Ghost",
+  description: "Monochrome \u2014 pure grayscale minimalism",
+  brand: chalk.hex("#E0E0E0"),
+  mascot: chalk.hex("#AAAAAA"),
+  mascotAccent: chalk.hex("#FFFFFF"),
+  tagline: chalk.hex("#666666"),
+  prompt: chalk.hex("#CCCCCC"),
+  border: chalk.hex("#333333"),
+  dim: chalk.hex("#555555"),
+  text: chalk.hex("#CCCCCC"),
+  bold: chalk.hex("#FFFFFF").bold,
+  success: chalk.hex("#AAAAAA"),
+  warning: chalk.hex("#CCCCCC"),
+  error: chalk.hex("#FFFFFF"),
+  info: chalk.hex("#999999"),
+  toolName: chalk.hex("#AAAAAA"),
+  toolArgs: chalk.hex("#666666"),
+  toolResult: chalk.hex("#444444"),
+  diffAdd: chalk.hex("#CCCCCC"),
+  diffRemove: chalk.hex("#777777").strikethrough,
+  diffHeader: chalk.hex("#E0E0E0"),
+  mdH1: chalk.hex("#FFFFFF").bold,
+  mdH2: chalk.hex("#CCCCCC"),
+  mdH3: chalk.hex("#AAAAAA"),
+  mdCode: chalk.hex("#BBBBBB"),
+  mdInlineCode: chalk.hex("#CCCCCC"),
+  mdLink: chalk.hex("#E0E0E0").underline,
+  meterLow: chalk.hex("#AAAAAA"),
+  meterMid: chalk.hex("#CCCCCC"),
+  meterHigh: chalk.hex("#FFFFFF")
+};
+var THEME_CATALOG = {
+  "default": defaultTheme,
+  "interstellar": interstellarTheme,
+  "space-gray": spaceGrayTheme,
+  "cyberpunk": cyberpunkTheme,
+  "aurora": auroraTheme,
+  "solarized": solarizedTheme,
+  "dracula": draculaTheme,
+  "monokai": monokaiTheme,
+  "ocean": oceanTheme,
+  "ember": emberTheme,
+  "ghost": ghostTheme
+};
+var THEME_IDS = Object.keys(THEME_CATALOG);
+var _activeTheme = defaultTheme;
+function theme() {
+  return _activeTheme;
+}
+
+// vendor/notch-cli/src/tools/diff-preview.ts
+function unifiedDiff(oldContent, newContent, filePath) {
+  const t = theme();
+  const oldLines = oldContent.split("\n");
+  const newLines = newContent.split("\n");
+  const hunks = computeHunks(oldLines, newLines);
+  if (hunks.length === 0) return "(no changes)";
+  const output = [
+    t.diffHeader(`--- a/${filePath}`),
+    t.diffHeader(`+++ b/${filePath}`)
+  ];
+  for (const hunk of hunks) {
+    output.push(t.diffHeader(`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`));
+    for (const line of hunk.lines) {
+      if (line.startsWith("+")) {
+        output.push(t.diffAdd(line));
+      } else if (line.startsWith("-")) {
+        output.push(t.diffRemove(line));
+      } else {
+        output.push(t.dim(line));
+      }
+    }
+  }
+  return output.join("\n");
+}
+function computeHunks(oldLines, newLines, context = 3) {
+  const changes = [];
+  let oi = 0;
+  let ni = 0;
+  while (oi < oldLines.length || ni < newLines.length) {
+    if (oi < oldLines.length && ni < newLines.length && oldLines[oi] === newLines[ni]) {
+      changes.push({ type: "same", oldIdx: oi, newIdx: ni, line: oldLines[oi] });
+      oi++;
+      ni++;
+    } else {
+      const syncPoint = findSync(oldLines, newLines, oi, ni, 10);
+      if (syncPoint) {
+        while (oi < syncPoint.oi) {
+          changes.push({ type: "remove", oldIdx: oi, newIdx: ni, line: oldLines[oi] });
+          oi++;
+        }
+        while (ni < syncPoint.ni) {
+          changes.push({ type: "add", oldIdx: oi, newIdx: ni, line: newLines[ni] });
+          ni++;
+        }
+      } else {
+        while (oi < oldLines.length) {
+          changes.push({ type: "remove", oldIdx: oi, newIdx: ni, line: oldLines[oi] });
+          oi++;
+        }
+        while (ni < newLines.length) {
+          changes.push({ type: "add", oldIdx: oi, newIdx: ni, line: newLines[ni] });
+          ni++;
+        }
+      }
+    }
+  }
+  const hunks = [];
+  let currentHunk = null;
+  let contextRemaining = 0;
+  for (let i = 0; i < changes.length; i++) {
+    const c = changes[i];
+    if (c.type !== "same") {
+      if (!currentHunk) {
+        const start = Math.max(0, i - context);
+        currentHunk = {
+          oldStart: changes[start].oldIdx + 1,
+          oldCount: 0,
+          newStart: changes[start].newIdx + 1,
+          newCount: 0,
+          lines: []
+        };
+        for (let j = start; j < i; j++) {
+          currentHunk.lines.push(` ${changes[j].line}`);
+          currentHunk.oldCount++;
+          currentHunk.newCount++;
+        }
+      }
+      if (c.type === "remove") {
+        currentHunk.lines.push(`-${c.line}`);
+        currentHunk.oldCount++;
+      } else {
+        currentHunk.lines.push(`+${c.line}`);
+        currentHunk.newCount++;
+      }
+      contextRemaining = context;
+    } else if (currentHunk) {
+      if (contextRemaining > 0) {
+        currentHunk.lines.push(` ${c.line}`);
+        currentHunk.oldCount++;
+        currentHunk.newCount++;
+        contextRemaining--;
+      } else {
+        hunks.push(currentHunk);
+        currentHunk = null;
+      }
+    }
+  }
+  if (currentHunk) hunks.push(currentHunk);
+  return hunks;
+}
+function findSync(oldLines, newLines, oi, ni, lookAhead) {
+  for (let d = 1; d <= lookAhead; d++) {
+    if (oi + d < oldLines.length && ni < newLines.length && oldLines[oi + d] === newLines[ni]) {
+      return { oi: oi + d, ni };
+    }
+    if (oi < oldLines.length && ni + d < newLines.length && oldLines[oi] === newLines[ni + d]) {
+      return { oi, ni: ni + d };
+    }
+    if (oi + d < oldLines.length && ni + d < newLines.length && oldLines[oi + d] === newLines[ni + d]) {
+      return { oi: oi + d, ni: ni + d };
+    }
+  }
+  return null;
+}
+
+// vendor/notch-cli/src/concurrency/task-workspace.ts
 function openRouterTaskContext(ctx, model) {
   return { ...ctx, isolateTasks: () => !ctx.remoteWorkspace && (ctx.workspaceMode?.() === "isolated" || !ctx.workspaceMode && !!ctx.isolateTasks?.()) };
 }
@@ -1103,6 +1681,14 @@ var TaskWorkspace = class _TaskWorkspace {
   manifest;
   get cwd() {
     return this.manifest.cwd;
+  }
+  static async prepare(source, session, signal) {
+    const release = await sourceLease(source, signal);
+    try {
+      return await _TaskWorkspace.open(source, session);
+    } finally {
+      await release();
+    }
   }
   static async open(source, session) {
     source = await fs3.realpath(source);
@@ -1247,8 +1833,39 @@ var TaskWorkspace = class _TaskWorkspace {
     }
     return changes;
   }
+  reviewed;
+  async review() {
+    const changes = await this.changes();
+    const diffs = [];
+    let remaining = 64e3;
+    for (const { name, current } of changes) {
+      const read = async (dir) => {
+        const file = await safeFile(dir, name);
+        try {
+          return await fs3.readFile(file, "utf8");
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+          return "";
+        }
+      };
+      if (remaining <= 0) {
+        diffs.push("More changes in " + this.cwd);
+        break;
+      }
+      const before = await read(this.manifest.source);
+      const after = current ? await read(this.cwd) : "";
+      const diff = before.length + after.length > remaining || before.split("\n").length * after.split("\n").length > 2e6 ? name + " \xB7 review this large file in " + this.cwd : stripVTControlCharacters(unifiedDiff(before, after, name));
+      diffs.push(diff.slice(0, remaining));
+      remaining -= diff.length;
+    }
+    this.reviewed = JSON.stringify(changes);
+    return { files: changes.map((row) => row.name), diff: diffs.join("\n") };
+  }
   async apply(checkpoints) {
     const m = this.manifest, changes = await this.changes();
+    if (this.reviewed && this.reviewed !== JSON.stringify(changes)) {
+      throw new Error("Task files changed after review. Review the latest changes before applying.");
+    }
     const release = await sourceLease(m.source);
     try {
       const conflicts = [], plan = [];
@@ -1375,12 +1992,7 @@ async function withTaskWorkspace(ctx, run) {
   let task;
   try {
     ctx.onQueue?.("Preparing a private task workspace\u2026");
-    const sourceLock = await sourceLease(ctx.cwd, ctx.abortSignal);
-    try {
-      task = await TaskWorkspace.open(ctx.cwd, session);
-    } finally {
-      await sourceLock();
-    }
+    task = await TaskWorkspace.prepare(ctx.cwd, session, ctx.abortSignal);
     ctx.abortSignal?.throwIfAborted();
     ctx.onQueue?.(null);
     ctx.log("Working in a private task workspace. Safe changes return automatically.");
@@ -1649,6 +2261,7 @@ async function persistConfigPatch(projectRoot, patch) {
 
 export {
   recordShadowUsage,
+  assertDirectEndpoint,
   resolveModel,
   recordInteractiveApproval,
   runPermissionCheck,
@@ -1662,6 +2275,7 @@ export {
   openRouterTaskContext,
   acquireProjectLease,
   withSharedWorker,
+  TaskWorkspace,
   withTaskWorkspace,
   selectModel,
   loadConfig,

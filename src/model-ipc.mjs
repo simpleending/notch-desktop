@@ -18,6 +18,7 @@ export function registerModelIpc(ipcMain, host) {
     return manager[provider]('catalog');
   };
   const handlers = {
+    teams:(sender,action,value)=>host.teams.command(sender,action,value),
     automations:(action,value)=>action==='background'?host.automationBackground.settings(value):host.automations.command(action,value),
     maintenance:action=>host.runtimeMaintenance(action),
     updates: (action='status',value) => {
@@ -46,6 +47,12 @@ export function registerModelIpc(ipcMain, host) {
       const result=await host.localModelChange(action,key);
       const current=await state(false,true);
       return {...current,...result,loaded:result.loaded&&current.models.some(row=>row.key===key&&row.running)};
+    },
+    connection: async (action,value) => {
+      if (action==='add') await manager.connections.add(value);
+      else if (action==='remove') await manager.connections.remove(value);
+      else throw Error('Choose a supported connection action.');
+      return state(false,true);
     },
     connect: async (provider,key) => { await manager.connect(provider,key); return state(false,true); },
     disconnect: async provider => { await manager.disconnect(provider); return state(false,true); },
@@ -85,7 +92,7 @@ export function registerModelIpc(ipcMain, host) {
   for (const [method,handle] of Object.entries(handlers)) ipcMain.handle(`notch-models:${method}`, (event,...args) => {
     if (!isPrimaryModelSender(event)) throw new Error('Model settings are available only in the primary notch window.');
     if (args.length > 2 || args.some(arg=>typeof arg==='string' && arg.length>4096)) throw new Error('Invalid model settings request.');
-    return handle(...args);
+    return method==='teams' ? handle(event.sender,...args) : handle(...args);
   });
 }
 
@@ -93,11 +100,13 @@ export const modelPreload = `\n/* notch model settings bridge */
 if(window.location.protocol==='notch-app:'&&!new URLSearchParams(window.location.search).has('surface')){
  const {contextBridge,ipcRenderer}=require('electron');
  contextBridge.exposeInMainWorld('notchModels',Object.freeze({
+  teams:(action,value)=>ipcRenderer.invoke('notch-models:teams',action,value),
   automations:(action,value)=>ipcRenderer.invoke('notch-models:automations',action,value),
   maintenance:action=>ipcRenderer.invoke('notch-models:maintenance',action),
   updates:(action,value)=>ipcRenderer.invoke('notch-models:updates',action,value),
   state:refresh=>ipcRenderer.invoke('notch-models:state',refresh),
   runtime:(action,key)=>ipcRenderer.invoke('notch-models:runtime',action,key),
+  connection:(action,value)=>ipcRenderer.invoke('notch-models:connection',action,value),
   connect:(provider,key)=>ipcRenderer.invoke('notch-models:connect',provider,key),
   disconnect:provider=>ipcRenderer.invoke('notch-models:disconnect',provider),
   context:(model,tokens)=>ipcRenderer.invoke('notch-models:context',model,tokens),
@@ -122,6 +131,8 @@ if(window.location.protocol==='notch-app:'&&!new URLSearchParams(window.location
 
 export function patchModelPreload(source) {
   if(!source.includes('/* notch model settings bridge */'))return source+modelPreload;
+  if(!source.includes('teams:(action,value)=>'))source=source.replace('state:refresh=>',"teams:(action,value)=>ipcRenderer.invoke('notch-models:teams',action,value),state:refresh=>");
+  if(!source.includes('connection:(action,value)=>'))source=source.replace('state:refresh=>',"connection:(action,value)=>ipcRenderer.invoke('notch-models:connection',action,value),state:refresh=>");
   if(!source.includes('automations:(action,value)=>'))source=source.replace('state:refresh=>',"automations:(action,value)=>ipcRenderer.invoke('notch-models:automations',action,value),\n  state:refresh=>");
   if(!source.includes('maintenance:action=>'))source=source.replace('state:refresh=>',"maintenance:action=>ipcRenderer.invoke('notch-models:maintenance',action),\n  state:refresh=>");
   if(!source.includes('runtime:(action,key)=>'))source=source.replace("state:refresh=>ipcRenderer.invoke('notch-models:state',refresh),","state:refresh=>ipcRenderer.invoke('notch-models:state',refresh),\n  runtime:(action,key)=>ipcRenderer.invoke('notch-models:runtime',action,key),");

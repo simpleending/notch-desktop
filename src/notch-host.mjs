@@ -2,9 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { isConnection } from './model-connections.mjs';
+import { createTeams } from './teams.mjs';
 import { NotchQuery } from './notch-query.mjs';
 import { createWorkspaceSearch } from './workspace-search.mjs';
-import { detectLocalHardware, runDesktopTurn, CheckpointManager } from '../vendor/notch-core/desktop-harness.js';
+import { detectLocalHardware, runDesktopTurn, CheckpointManager, parseByokRef } from '../vendor/notch-core/desktop-harness.js';
 import { localContextProfile, dedicatedResidentVram } from './model-policy.mjs';
 import { desktopInstructionsForContext } from './context-prompts.mjs';
 import { createLocalModelLifecycle, localRuntime } from './local-model-lifecycle.mjs';
@@ -14,6 +16,7 @@ import { createAutomations } from './automations.mjs';
 import { createRuntimeMaintenance } from './runtime-maintenance.mjs';
 import { createKnowledge } from './knowledge.mjs';
 
+const managed = key => !isConnection(key) && !key?.startsWith('openrouter/');
 const localIdentity = Object.freeze({ status: 'signed-in', mode: 'local', user: { id: 'local-notch', name: 'Local workspace', nickname: 'Local workspace', email: null }, error: null, loginUrl: null });
 async function localWorkspace(cwd) {
   try { return await fs.realpath(cwd); }
@@ -49,7 +52,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
     workspaceSearch: createWorkspaceSearch(),
     identity: localIdentity,
     validatePlugin: validateLocalPlugin,
-    assertTurnAvailable(id) { if (rewinding.has(id)) throw new Error('Finish undo before starting another turn.'); if(lifecycle.busy&&!queries.get(id)?.model?.startsWith('openrouter/'))throw Error('Wait for the local model to finish loading or ejecting.'); },
+    assertTurnAvailable(id) { if (rewinding.has(id)) throw new Error('Finish undo before starting another turn.'); if(lifecycle.busy&&managed(queries.get(id)?.model))throw Error('Wait for the local model to finish loading or ejecting.'); },
     getCachedModels: () => models,
     getDefaultModel: () => defaultModel,
     getModelDiscoveryWarning: () => discoveryWarning,
@@ -69,7 +72,8 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
             // Finish that pass, then close cloud queries and permanently seal the lifecycle.
             finalPass=permanentShutdown;
             const downloads=finalPass?stopModelDownloads():undefined;
-            const queriesClosed=await Promise.allSettled([...queries.values()].filter(query=>finalPass||!query.model?.startsWith('openrouter/')).map(query=>query.close()));
+            await host.teams.shutdown(finalPass);
+            const queriesClosed=await Promise.allSettled([...queries.values()].filter(query=>finalPass||managed(query.model)).map(query=>query.close()));
             const released=await Promise.allSettled([lifecycle.releaseAll(finalPass),host.voice?.shutdown()]);
             if(downloads)released.push(...await downloads);
             failures.push(...[...queriesClosed,...released].filter(row=>row.status==='rejected').map(row=>row.reason));
@@ -155,6 +159,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
         let nextDefault=nextModels.find(row=>row.isDefault&&row.enabled)?.key||nextModels.find(row=>row.enabled)?.key;
         if (host.modelManager) {
           const cloud = await host.modelManager.cloudCatalog().catch(()=>[]);
+          cloud.push(...(host.modelManager.connections?.rows(host.modelManager.context) ?? []));
           for (const row of cloud) nextProfiles.set(row.key, { contextWindow: row.defaultContextWindow, nativeContext:row.maxInputTokens, maxOutputTokens: row.maxOutputTokens });
           nextModels.push(...cloud);
         }
@@ -240,7 +245,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
       const automation=host.automations?.queryOptions(request.resumeSessionId||request.sessionId);
       if(automation)request={...request,automation};
       const model = host.resolveModelChoice(request.model);
-      if(!model.startsWith('openrouter/')&&lifecycle.busy)throw Error('Wait for the local model to finish loading or ejecting.');
+      if(managed(model)&&lifecycle.busy)throw Error('Wait for the local model to finish loading or ejecting.');
       const id = request.resumeSessionId || request.sessionId;
       const current = queries.get(id);
       // A closed turn may still be saving interrupted tool activity. Do not let a
@@ -250,11 +255,12 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
         runTurn: async turn => {
           if (rewinding.has(turn.sessionId)) throw new Error('Finish undo before starting another turn.');
           // Memory may have changed since the picker opened; size again before loading.
-          if (!turn.model?.startsWith('openrouter/')) await host.listModels(true);
+          if (managed(turn.model)) await host.listModels(true);
           const model = host.resolveModelChoice(turn.model);
           assertModelVerified(model);
-          const apiKey = model.startsWith('openrouter/') ? await host.modelManager?.key('openrouter') : undefined;
-          turn = { ...turn, knowledge: host.knowledge, prepareLocalModel:model.startsWith('openrouter/')?undefined:()=>lifecycle.prepare(model), instructions: desktopInstructionsForContext(turn.instructions, profiles.get(model)?.contextWindow || 8192) };
+          const connection = isConnection(model) ? host.modelManager.connections.get(model) : undefined;
+          const apiKey = model.startsWith('openrouter/') ? await host.modelManager?.key('openrouter') : connection?.apiKey;
+          turn = { ...turn, knowledge: host.knowledge, prepareLocalModel:managed(model)?()=>lifecycle.prepare(model):undefined, instructions: desktopInstructionsForContext(turn.instructions, profiles.get(model)?.contextWindow || 8192) };
           if (model.startsWith('openrouter/') && !apiKey) throw new Error('Connect an OpenRouter API key in the model picker.');
           const remoteWorkspace = request.executionTarget?.host?.kind === 'ssh' ? await host.remoteWorkspace(request.executionTarget, turn.signal) : undefined;
           return runTurn({ ...turn, model, apiKey, remoteWorkspace, webSettings: async () => await host.webResearch?.configuration() ?? { enabled: true, searchProvider: 'duckduckgo', browser: 'auto' }, workspaceMode: await host.modelManager?.getWorkspaceMode?.() ?? 'shared', workspaceSearch: (operation, params, cwd, signal) => host.workspaceSearch.tool(operation, cwd, params, signal),
@@ -264,7 +270,7 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
               await turn.onLifecycle?.(event, payload);
             },
             ripgrepPath: process.resourcesPath ? path.join(process.resourcesPath, 'bin', 'notch-rg.exe') : undefined,
-            baseUrl: model.startsWith('openrouter/') ? 'https://openrouter.ai/api/v1' : endpoints.get(model), contextWindow: profiles.get(model)?.contextWindow || (model.startsWith('colibri/') ? 16384 : 8192), automaticContext: model.startsWith('ollama/') && !host.modelManager?.requestedContext?.(model), availableContextWindows: profiles.get(model)?.choices, refreshContextWindows: async()=>{await host.listModels(true);return profiles.get(model)?.choices || [];}, strataAutoContext: model.startsWith('strata/') ? !host.modelManager?.requestedContext(model) : undefined, colibriAutoContext: model.startsWith('colibri/') ? !host.modelManager?.requestedContext(model) : undefined, nativeContextWindow:profiles.get(model)?.nativeContext, maxOutputTokens: profiles.get(model)?.maxOutputTokens, ollamaBatch: 128, ollamaKeepAlive: await lifecycle.keepAlive(model), fallbacks: model.startsWith('openrouter/') ? host.modelManager?.fallbacks(model) : undefined });
+            baseUrl: model.startsWith('openrouter/') ? 'https://openrouter.ai/api/v1' : connection?.baseUrl ?? endpoints.get(model), contextWindow: profiles.get(model)?.contextWindow || (model.startsWith('colibri/') ? 16384 : 8192), automaticContext: model.startsWith('ollama/') && !host.modelManager?.requestedContext?.(model), availableContextWindows: profiles.get(model)?.choices, refreshContextWindows: async()=>{await host.listModels(true);return profiles.get(model)?.choices || [];}, strataAutoContext: model.startsWith('strata/') ? !host.modelManager?.requestedContext(model) : undefined, colibriAutoContext: model.startsWith('colibri/') ? !host.modelManager?.requestedContext(model) : undefined, nativeContextWindow:profiles.get(model)?.nativeContext, maxOutputTokens: profiles.get(model)?.maxOutputTokens, ollamaBatch: 128, ollamaKeepAlive: await lifecycle.keepAlive(model), fallbacks: model.startsWith('openrouter/') ? host.modelManager?.fallbacks(model) : undefined });
         },
       });
       queries.set(query.id, query);
@@ -279,6 +285,38 @@ export function createHost(dataDirectory, { hardware: detectHardware = detectLoc
   lifecycle=createLocalModelLifecycle({fetcher,runtime,preferenceFile:path.join(dataDirectory,'manual-model-mounts.json'),catalog:async key=>{const rows=await host.listModels(true);assertModelVerified(key);return rows;},endpoint:key=>endpoints.get(key),
     invalidate:()=>{modelRevision++;fetchedAt=0;},
     context:(key,row)=>key.startsWith('ollama/')||host.modelManager?.requestedContext?.(key)?row.defaultContextWindow:undefined,
-    assertIdle:()=>{if([...queries.values()].some(query=>query.active&&!query.model?.startsWith('openrouter/')))throw Error('Finish or interrupt the current local response before loading or ejecting a model.');}});
+    assertIdle:()=>{if(host.teams.busy()||[...queries.values()].some(query=>query.active&&managed(query.model)))throw Error('Finish or interrupt the current local response before loading or ejecting a model.');}});
+  host.teams=createTeams({
+    choose:()=>host.chooseTeamDirectory(), hardware:detectHardware,
+    refresh:()=>host.listModels(true), invalidate:cwd=>host.workspaceSearch.invalidate(cwd),
+    resolve(key) {
+      if(!key || key==='auto')throw Error('Pick a specific model for this worker.');
+      host.resolveModelChoice(key);
+      assertModelVerified(key);
+      const profile=profiles.get(key);
+      const base=isConnection(key)?host.modelManager.connections.get(key):{...parseByokRef(key),baseUrl:endpoints.get(key)};
+      return {...base,contextWindow:profile?.contextWindow,nativeContextWindow:profile?.nativeContext,
+        maxOutputTokens:profile?.maxOutputTokens,ollamaBatch:128};
+    },
+    async prepare(spec, signal) {
+      const key=(spec.provider==='__custom__'?'custom':spec.provider)+'/'+spec.model;
+      if(spec.provider==='openrouter') {
+        const apiKey=await host.modelManager.key('openrouter');
+        if(!apiKey)throw Error('Connect OpenRouter in Manage models.');
+        return {...spec,apiKey,baseUrl:'https://openrouter.ai/api/v1',fallbacks:host.modelManager.fallbacks(key)};
+      }
+      if(isConnection(key))return spec;
+      await host.listModels(true);
+      signal.throwIfAborted();
+      host.resolveModelChoice(key);
+      assertModelVerified(key);
+      if(lifecycle.busy)throw Error('Wait for the model to finish loading.');
+      await lifecycle.prepare(key);
+      const profile=profiles.get(key);
+      return {...spec,baseUrl:endpoints.get(key),contextWindow:profile?.contextWindow,
+        nativeContextWindow:profile?.nativeContext, maxOutputTokens:profile?.maxOutputTokens,
+        ollamaKeepAlive:await lifecycle.keepAlive(key)};
+    },
+  });
   return host;
 }

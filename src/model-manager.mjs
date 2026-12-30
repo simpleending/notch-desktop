@@ -1,3 +1,4 @@
+import { createConnections, isConnection } from './model-connections.mjs';
 import { createEngineUpdates } from './engine-updates.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { prepareColibri, colibriCatalog, colibriStatus, colibriPlan, colibriMode
 
 import { prepareStrata, strataCatalog, strataModels, strataStatus, strataPlan, installStrata, stopStrata, setStrataDirectory, detectLocalHardware, withLocalInference } from '../vendor/notch-core/desktop-harness.js';
 
-export function createModelManager(directory, { safeStorage, fetcher = fetch, recommend: recommendModels, install = installLocalModel,
+export function createModelManager(directory, { safeStorage, validateConnection, fetcher = fetch, recommend: recommendModels, install = installLocalModel,
   hardware: detectHardware = detectLocalHardware, withInference=withLocalInference, chooseModelDirectory, strata = {prepareStrata,strataCatalog,strataModels,strataStatus,strataPlan,installStrata,stopStrata,setStrataDirectory},
   colibri = { prepareColibri, colibriCatalog, colibriStatus, colibriPlan, colibriModels, installColibri, validateColibri, stopColibri, colibriCompatibility, setColibriPreference } } = {}) {
   const engineUpdates = createEngineUpdates(directory,{fetcher});
@@ -29,7 +30,7 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
     try { const value = JSON.parse(await fs.readFile(workspaceFile,'utf8')); if (!['shared','isolated'].includes(value.mode)) throw new Error('Invalid task workspace setting.'); workspaceMode = value.mode; }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     persistent = !!safeStorage && await safeStorage.isAsyncEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
-    if (secure()) try { const values = JSON.parse(await fs.readFile(keyFile, 'utf8')); for (const provider of ['openrouter','huggingface']) if (typeof values[provider] === 'string') keys.set(provider, (await safeStorage.decryptStringAsync(Buffer.from(values[provider], 'base64'))).result); } catch (error) { if (error.code !== 'ENOENT') { keys.clear(); keyLoadError = 'Saved provider keys could not be decrypted. Reconnect the provider.'; } }
+    if (secure()) try { const values = JSON.parse(await fs.readFile(keyFile, 'utf8')); for (const provider of Object.keys(values)) if ((isConnection(provider) || ['openrouter','huggingface'].includes(provider)) && typeof values[provider] === 'string') keys.set(provider, (await safeStorage.decryptStringAsync(Buffer.from(values[provider], 'base64'))).result); } catch (error) { if (error.code !== 'ENOENT') { keys.clear(); keyLoadError = 'Saved provider keys could not be decrypted. Reconnect the provider.'; } }
     try { const values = JSON.parse(await fs.readFile(contextFile, 'utf8')); for (const [model,value] of Object.entries(values)) if (Number.isSafeInteger(value) && value >= 2048) preferences.set(model,value); } catch { /* Context choices are optional. */ }
     try { const values = JSON.parse(await fs.readFile(fallbackFile, 'utf8')); for (const [model,ids] of Object.entries(values)) { const next = normalizeOpenRouterFallbacks(model, ids); if (next.length) fallbacks.set(model, next); } } catch { /* Fallback chains are optional. */ }
     try { const value = JSON.parse(await fs.readFile(catalogFile, 'utf8')); if (Array.isArray(value.data) && value.at <= Date.now()) cached = value; } catch { /* Refresh invalid cache. */ }
@@ -50,6 +51,7 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
     if(job?.public.state==='running')throw new Error('A model download is already running.');
   }
   const service = {
+    connections: createConnections(keys, saveKeys, ready, validateConnection),
     async getWorkspaceMode() { await ready; return workspaceMode; },
     async setWorkspaceMode(mode) { await ready; if (!['shared','isolated'].includes(mode)) throw new Error('Choose Project folder or Isolated worktrees.'); await atomic(workspaceFile,{mode}); workspaceMode=mode; return mode; },
     async status() { await ready; return { openrouter: keys.has('openrouter'), huggingface: keys.has('huggingface'), persistentKeys: !!secure(), keyLoadError, job: job ? { ...job.public } : null }; },
@@ -174,7 +176,7 @@ export function createModelManager(directory, { safeStorage, fetcher = fetch, re
         if(tokens==='auto')preferences.delete(model);else preferences.set(model,tokens);
       });contextWrite=write;await write;
       };
-      return row.provider==='openrouter'?update():withInference(update);
+      return row.provider==='openrouter'||row.connection?update():withInference(update);
     },
     async hubCatalog(runner, options={}) { await ready; if (runner !== undefined && !['ollama','mlx'].includes(runner)) throw new Error('Choose Ollama or MLX.'); if(!options || typeof options!=='object' || Array.isArray(options) || Object.keys(options).some(key=>!['query','page','force'].includes(key)))throw new Error('Invalid model search.'); return (recommendModels || (args=>hub.list(args)))({ ...options,runner,token:keys.get('huggingface') }); },
     async startInstall(repo, runner) {

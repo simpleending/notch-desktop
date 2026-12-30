@@ -1,10 +1,36 @@
 import {
   queuedLocalFetch
-} from "./chunk-M6FOGWEU.js";
+} from "./chunk-NOUU46VT.js";
 import {
   ollamaChatUrl,
   ollamaRoot
 } from "./chunk-RKXQ4ULC.js";
+
+// vendor/notch-cli/src/providers/chat-endpoint.ts
+function chatBaseUrl(value) {
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || url.search || url.hash || !(url.protocol === "https:" || url.protocol === "http:" && isLoopback(value))) {
+    throw new Error("Use an HTTPS API base URL or local HTTP without credentials, query parameters or fragments.");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+function isLoopback(value) {
+  const host = URL.parse(value)?.hostname;
+  return !!host && (host === "localhost" || host === "[::1]" || /^127\./.test(host) && /^\d+(?:\.\d+){3}$/.test(host));
+}
+async function checkChatCatalog(baseUrl, model, apiKey, fetcher = fetch) {
+  const root = chatBaseUrl(baseUrl);
+  const response = await fetcher(root + "/models", {
+    headers: apiKey ? { Authorization: "Bearer " + apiKey } : {},
+    redirect: "error",
+    signal: AbortSignal.timeout(1e4)
+  });
+  if (!response.ok) throw new Error(`Cannot list models (HTTP ${response.status}). Check the API key and base URL.`);
+  const body = await response.json();
+  if (!Array.isArray(body.data) || !body.data.some((row) => row?.id === model || row?.id === "models/" + model)) {
+    throw new Error("This model is missing from the endpoint\u2019s model list. Check the exact model ID.");
+  }
+}
 
 // vendor/notch-cli/src/providers/byok.ts
 import { createOpenAI } from "@ai-sdk/openai";
@@ -443,6 +469,9 @@ function findByokProvider(id) {
 function listByokProviders() {
   return BUILTIN_BYOK_PROVIDERS.filter((p) => p.id !== "__custom__");
 }
+function keySlot(id, baseUrl) {
+  return id === "__custom__" ? "custom@" + baseUrl.replace(/\/+$/, "") : id;
+}
 function normalizeProviderId(id) {
   return id === "custom" ? "__custom__" : id;
 }
@@ -533,7 +562,7 @@ function resolveByokModel(spec) {
   if (!apiKey) {
     const synced = loadSyncedByokKeysSync();
     if (synced) {
-      const fromSync = synced.keys[providerInfo.id];
+      const fromSync = synced.keys[keySlot(providerInfo.id, baseUrl)];
       if (typeof fromSync === "string" && fromSync.length > 0) apiKey = fromSync;
     }
   }
@@ -580,18 +609,18 @@ function resolveByokModel(spec) {
     }) : model, providerInfo, modelId };
   }
   const provider = createOpenAI({
-    ...providerInfo.id === "ollama" ? { fetch: queuedLocalFetch(ollamaFetch(baseUrl, spec)) } : providerInfo.id === "strata" ? { fetch: queuedLocalFetch(async (input, init) => {
-      const { startStrata } = await import("./strata-UVYEBLHA.js");
+    ...["__custom__", "vllm", "lmstudio"].includes(providerInfo.id) && isLoopback(baseUrl) ? { fetch: queuedLocalFetch(fetch) } : providerInfo.id === "ollama" ? { fetch: queuedLocalFetch(ollamaFetch(baseUrl, spec)) } : providerInfo.id === "strata" ? { fetch: queuedLocalFetch(async (input, init) => {
+      const { startStrata } = await import("./strata-LM6TOYYC.js");
       const ready = await startStrata(modelId, spec.contextWindow, init?.signal ?? void 0);
       const url = new URL(input instanceof Request ? input.url : String(input));
       return fetch(ready.baseUrl + url.pathname.replace(/^\/v1/, "") + url.search, init);
     }) } : providerInfo.id === "colibri" ? { fetch: queuedLocalFetch(async (input, init) => {
-      const { startColibri } = await import("./colibri-TW5AZ4JI.js");
+      const { startColibri } = await import("./colibri-TGUBGSE2.js");
       const ready = await startColibri(modelId, spec.contextWindow, init?.signal ?? void 0);
       const url = new URL(input instanceof Request ? input.url : String(input));
       return fetch(ready + url.pathname.replace(/^\/v1/, "") + url.search, init);
     }) } : providerInfo.id === "mlx" ? { fetch: queuedLocalFetch(async (input, init) => {
-      const { startMlx } = await import("./local-runner-QN7GGYOY.js");
+      const { startMlx } = await import("./local-runner-FMENCCVU.js");
       const ready = await startMlx(modelId, init?.signal ?? void 0);
       const url = new URL(input instanceof Request ? input.url : String(input));
       return fetch(ready + url.pathname.replace(/^\/v1/, "") + url.search, init);
@@ -618,7 +647,7 @@ async function validateByokConfig(spec) {
   if (!baseUrl) {
     return { ok: false, error: `No base URL for ${providerInfo.label}` };
   }
-  const apiKey = spec.apiKey ?? (providerInfo.apiKeyEnv ? process.env[providerInfo.apiKeyEnv] : void 0) ?? loadSyncedByokKeysSync()?.keys[providerInfo.id] ?? providerInfo.fallbackApiKey;
+  const apiKey = spec.apiKey ?? (providerInfo.apiKeyEnv ? process.env[providerInfo.apiKeyEnv] : void 0) ?? loadSyncedByokKeysSync()?.keys[keySlot(providerInfo.id, baseUrl)] ?? providerInfo.fallbackApiKey;
   if (providerInfo.apiKeyEnv && !apiKey) {
     return {
       ok: false,
@@ -636,12 +665,12 @@ async function validateByokConfig(spec) {
         return { ok: false, error: "This Ollama model does not advertise tool calling. Choose a tool-capable model with notch setup." };
       }
     } else if (providerInfo.id === "strata") {
-      const { strataStatus } = await import("./strata-UVYEBLHA.js");
+      const { strataStatus } = await import("./strata-LM6TOYYC.js");
       const { selected } = await strataStatus();
       if (!selected || selected.id !== spec.model) return { ok: false, error: "Install this Strata model in Manage models first." };
       return { ok: true, contextWindow: selected.nativeContext, maxOutputTokens: 2048 };
     } else if (providerInfo.id === "colibri") {
-      const { colibriStatus } = await import("./colibri-TW5AZ4JI.js");
+      const { colibriStatus } = await import("./colibri-TGUBGSE2.js");
       const status = await colibriStatus();
       if (!status.verified || status.modelId !== spec.model) return { ok: false, error: "Set up and validate a Colibri model with notch models install --runner colibri." };
       return { ok: true, contextWindow: status.nativeContext, maxOutputTokens: 2048 };
@@ -649,6 +678,8 @@ async function validateByokConfig(spec) {
       const root = new URL(baseUrl).origin;
       const response = await fetch(`${root}/health`, { signal: AbortSignal.timeout(5e3) });
       if (!response.ok) return { ok: false, error: `MLX server is not ready (HTTP ${response.status}). Run notch models install --runner mlx.` };
+    } else if (providerInfo.id === "google" || providerInfo.id === "__custom__") {
+      await checkChatCatalog(baseUrl, spec.model || providerInfo.defaultModel, apiKey);
     } else if (providerInfo.id === "openai" || providerInfo.id === "anthropic") {
       const headers = new Headers({ ...providerInfo.headers, ...spec.headers });
       headers.set("Authorization", `Bearer ${apiKey}`);
@@ -682,6 +713,8 @@ async function validateByokConfig(spec) {
 }
 
 export {
+  chatBaseUrl,
+  isLoopback,
   getConfigDir,
   loadSyncedByokKeys,
   ollamaContextLength,

@@ -65,6 +65,8 @@ export interface ToolContext {
   confirmTool?: (name: string, args: Record<string, unknown>, message: string, toolCallId?: string) => Promise<boolean>;
   /** Explicit tool exposure supplied by a desktop agent definition. */
   onlyTools?: string[];
+  /** Limit unattended team work to project-scoped built-ins. */
+  teamWorker?: boolean;
   /** Callback to print status messages to the terminal */
   log: (message: string) => void;
   /** Transient queue status; never added to model conversation history. */

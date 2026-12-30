@@ -3,7 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
+import { unifiedDiff } from '../tools/diff-preview.js';
 import { acquireLease } from './lease.js';
 import type { ToolContext } from '../tools/types.js';
 import type { LanguageModel } from 'ai';
@@ -112,6 +113,11 @@ async function files(repo: string, root: string, index?: string) {
 export class TaskWorkspace {
   private constructor(readonly file: string, readonly manifest: Manifest) {}
   get cwd() { return this.manifest.cwd; }
+
+  static async prepare(source: string, session: string, signal?: AbortSignal) {
+    const release = await sourceLease(source, signal);
+    try { return await TaskWorkspace.open(source, session); } finally { await release(); }
+  }
 
   static async open(source: string, session: string): Promise<TaskWorkspace> {
     source = await fs.realpath(source);
@@ -235,8 +241,36 @@ export class TaskWorkspace {
     return changes;
   }
 
+  private reviewed?: string;
+
+  async review() {
+    const changes = await this.changes();
+    const diffs: string[] = [];
+    let remaining = 64_000;
+    for (const { name, current } of changes) {
+      const read = async (dir: string) => {
+        const file = await safeFile(dir, name);
+        try { return await fs.readFile(file, 'utf8'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return ''; }
+      };
+      if (remaining <= 0) { diffs.push('More changes in ' + this.cwd); break; }
+      const before = await read(this.manifest.source);
+      const after = current ? await read(this.cwd) : '';
+      const diff = before.length + after.length > remaining || before.split('\n').length * after.split('\n').length > 2_000_000
+        ? name + ' · review this large file in ' + this.cwd
+        : stripVTControlCharacters(unifiedDiff(before, after, name));
+      diffs.push(diff.slice(0, remaining));
+      remaining -= diff.length;
+    }
+    this.reviewed = JSON.stringify(changes);
+    return { files: changes.map(row => row.name), diff: diffs.join('\n') };
+  }
+
   async apply(checkpoints?: ToolContext['workspaceCheckpoints']) {
     const m = this.manifest, changes = await this.changes();
+    if (this.reviewed && this.reviewed !== JSON.stringify(changes)) {
+      throw new Error('Task files changed after review. Review the latest changes before applying.');
+    }
     const release = await sourceLease(m.source);
     try {
       const conflicts: string[] = [], plan = [];
@@ -329,8 +363,7 @@ export async function withTaskWorkspace<T>(ctx: ToolContext, run: (ctx: ToolCont
   let task: TaskWorkspace | undefined;
   try {
     ctx.onQueue?.('Preparing a private task workspace…');
-    const sourceLock = await sourceLease(ctx.cwd, ctx.abortSignal);
-    try { task = await TaskWorkspace.open(ctx.cwd, session); } finally { await sourceLock(); }
+    task = await TaskWorkspace.prepare(ctx.cwd, session, ctx.abortSignal);
     ctx.abortSignal?.throwIfAborted(); ctx.onQueue?.(null);
     ctx.log('Working in a private task workspace. Safe changes return automatically.');
     const child: ToolContext = { ...ctx, cwd: task.cwd, taskWorkspace: task, _readCache: new Map(), _fileVersions: new Map(),

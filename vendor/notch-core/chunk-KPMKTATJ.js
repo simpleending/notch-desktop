@@ -3,7 +3,7 @@ import {
 } from "./chunk-S7XCPF3P.js";
 import {
   withLocalInference
-} from "./chunk-M6FOGWEU.js";
+} from "./chunk-NOUU46VT.js";
 import {
   detectDaemon,
   showModel
@@ -71,7 +71,7 @@ async function ensureOllama(host, signal) {
       if (error.code !== "ENOENT") throw error;
     }
   }
-  const { managedOllama } = await import("./ollama-runtime-QXBKLJ6I.js");
+  const { managedOllama } = await import("./ollama-runtime-BCBJOKJ6.js");
   return managedOllama("0.30.0", signal);
 }
 async function runPython(executable, args, signal) {

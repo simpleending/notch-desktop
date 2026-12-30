@@ -18,6 +18,7 @@ import { streamText, type ModelMessage, type LanguageModel, type ToolModelMessag
 import { promises as fs } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { buildToolMap, type ToolContext } from '../tools/index.js';
+import { isLoopback } from '../providers/chat-endpoint.js';
 import { isLocalContext, planLocalHistory, autoCompress, estimateTokens, safeTailStart } from './compression.js';
 import { contextBudget, estimateTextTokens, fitContextWindow } from './context-budget.js';
 import { loadProjectInstructions } from '../context/project-instructions.js';
@@ -31,7 +32,7 @@ import {
 } from './prompt-sections.js';
 import { fenceUntrustedContext } from './untrusted-context.js';
 import { microcompact } from './microcompact.js';
-import { pollPendingAgents } from '../coordinator/runtime.js';
+import { pollPendingAgents, withCoordinator } from '../coordinator/runtime.js';
 import {
   type CorrectionConfig,
   looksLikeFailedToolCall,
@@ -53,6 +54,8 @@ export interface AgentConfig {
   /** Context window size for compression decisions */
   contextWindow?: number;
   contextWindows?: number[];
+  workbenchTools?: ReadonlySet<string>;
+  onWorkbenchToolsDeferred?: () => void;
   refreshContextWindows?: () => Promise<number[]>;
   resolveContext?: (contextWindow: number) => LanguageModel;
   colibriAutoContext?: boolean;
@@ -124,10 +127,13 @@ export async function runAgentLoop(
   config: AgentConfig,
 ): Promise<AgentResponse> {
   let delivery: Parameters<NonNullable<ToolContext['onWorkspaceResult']>>[0] | undefined;
-  const result = await withTaskWorkspace({ ...openRouterTaskContext(config.toolContext, config.model), onWorkspaceResult: value => { delivery = value; config.toolContext.onWorkspaceResult?.(value); } }, ctx => executionContext.run(ctx, () => runAgentLoopInternal(messages, {
-    ...config, toolContext: ctx,
-    systemPrompt: config.systemPrompt + (ctx.taskWorkspace ? `\n\n## Private task workspace\nRun every file operation and shell command in ${ctx.cwd}. Earlier workspace paths refer to this checkout. Do not change the source project directly. Changes return automatically if the source has not changed. Use task_changes to inspect conflicts and read the latest source before reconciling them in this checkout. Shared plugin and MCP tools are unavailable here.` : ''),
-  })));
+  const result = await withTaskWorkspace({ ...openRouterTaskContext(config.toolContext, config.model), onWorkspaceResult: value => { delivery = value; config.toolContext.onWorkspaceResult?.(value); } }, ctx => executionContext.run(ctx, () => {
+    const run = () => runAgentLoopInternal(messages, {
+      ...config, toolContext: ctx,
+      systemPrompt: config.systemPrompt + (ctx.taskWorkspace && !ctx.teamWorker ? `\n\n## Private task workspace\nRun every file operation and shell command in ${ctx.cwd}. Earlier workspace paths refer to this checkout. Do not change the source project directly. Changes return automatically if the source has not changed. Use task_changes to inspect conflicts and read the latest source before reconciling them in this checkout. Shared plugin and MCP tools are unavailable here.` : ''),
+    });
+    return ctx.coordinatorMode ? withCoordinator(run) : run();
+  }));
   if (delivery && !delivery.applied) {
     const notice = `\n\nTask changes are saved separately because these project files changed: ${delivery.conflicts.join(', ')}. Ask notch to reconcile them; no project files were overwritten.`;
     config.onTextChunk?.(notice); result.text += notice;
@@ -149,13 +155,11 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     _executeGuard: guard.run.bind(guard),
     _fileVersions: new Map<string, string | null>(),
   };
-  const local = isLocalContext(config.modelId);
-  // A loopback chat endpoint can use the smaller tool list without changing history compaction.
-  const localRequest = local || (
+  const local = isLocalContext(config.modelId) || (
     ['__custom__', 'lmstudio', 'vllm'].includes(config.contextProvider ?? '') &&
-    ['localhost', '127.0.0.1', '[::1]'].includes(URL.parse(config.contextBaseUrl ?? '')?.hostname ?? '')
+    isLoopback(config.contextBaseUrl ?? '')
   );
-  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest }));
+  const feedback = toolValidationFeedback(buildToolMap(toolCtxWithCache, { localRequest: local }));
   const tools = feedback.tools;
   for (const value of Object.values(tools)) {
     const original = asSchema(value.inputSchema);
@@ -183,8 +187,8 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
 
   // Working copy of messages — we append tool results as we go
   let history: ModelMessage[] = [...messages];
-  const toolNames = Object.keys(tools);
-  const templateFormatHint = correctionCfg.useTemplateFormat && toolNames.length > 0
+  let toolNames = Object.keys(tools);
+  const formatHint = () => correctionCfg.useTemplateFormat && toolNames.length > 0
     ? [
         '',
         'If native tool calling fails, use this fallback format with no extra prose:',
@@ -194,10 +198,25 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
       ].join('\n')
     : '';
 
-  const toolSchemas = await Promise.all(Object.entries(tools).map(async ([name, value]) => ({ name, description: value.description, schema: await asSchema(value.inputSchema).jsonSchema })));
-  let overhead = estimateTextTokens(config.systemPrompt + templateFormatHint + JSON.stringify(toolSchemas)) + 256;
+  let templateFormatHint = formatHint();
+  let toolSchemas = await Promise.all(Object.entries(tools).map(async ([name, value]) => ({ name, description: value.description, schema: await asSchema(value.inputSchema).jsonSchema })));
+  const promptCost = () => estimateTextTokens(config.systemPrompt + templateFormatHint + JSON.stringify(toolSchemas)) + 256;
+  let overhead = promptCost();
   // Local reasoning shares the output allowance with tool arguments; keep cloud limits unchanged.
   const outputLimit = config.maxOutputTokens ?? (/^(?:ollama(?:-anthropic)?|mlx|colibri|strata)\//.test(config.modelId ?? '') ? 16384 : undefined);
+  // Keep project tools and instructions. Drop bundled desktop extras only if no eligible window can start the turn.
+  if (config.workbenchTools?.size) {
+    try {
+      fitContextWindow(contextWindow, overhead, outputLimit, config.contextWindows);
+    } catch {
+      for (const name of config.workbenchTools) delete tools[name];
+      toolNames = Object.keys(tools);
+      toolSchemas = toolSchemas.filter(tool => Object.hasOwn(tools, tool.name));
+      templateFormatHint = formatHint();
+      overhead = promptCost();
+      config.onWorkbenchToolsDeferred?.();
+    }
+  }
   const colibriModelId = config.colibriModelId ?? (/^colibri[/:]/.test(config.modelId ?? '') ? config.modelId!.slice(8) : undefined);
   if (colibriModelId) {
     const { startColibri, colibriStatus } = await import('../providers/colibri.js');
@@ -656,7 +675,7 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
       if (!sourceList && !guard.failedChecks.length && nativeAssistantMessages.length) history.push(...nativeAssistantMessages);
       else history.push({ role: 'assistant', content: fullText });
     }
-    if (await pollPendingAgents(history)) {
+    if (config.toolContext.coordinatorMode && await pollPendingAgents(history)) {
       continue;
     }
     if (emptyAfterCompaction) {

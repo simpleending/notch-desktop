@@ -163,7 +163,7 @@ function getAllTools(ctx?: ToolContext): NotchTool<any>[] {
   // coordinator-only tools are excluded entirely so the model never sees
   // agent_spawn / agent_send_message / agent_stop outside coordinator mode.
   const builtins = BUILTIN_TOOLS.filter(t => t !== knowledgeTool || !!ctx?.knowledge);
-  const all = ctx?.remoteWorkspace ? builtins.filter(t => ['read', 'write', 'edit', 'shell', 'grep', 'glob'].includes(t.name)) : ctx?.taskWorkspace ? builtins : [...builtins.filter(t => t !== taskChangesTool), ...(ctx?.mcpTools ?? mcpTools), ...pluginManager.getTools()];
+  const all = ctx?.remoteWorkspace ? builtins.filter(t => ['read', 'write', 'edit', 'shell', 'grep', 'glob'].includes(t.name)) : ctx?.taskWorkspace || ctx?.teamWorker ? builtins : [...builtins.filter(t => t !== taskChangesTool), ...(ctx?.mcpTools ?? mcpTools), ...pluginManager.getTools()];
   return ctx?.onlyTools ? all.filter(tool => ctx.onlyTools!.includes(tool.name) || (ctx.taskWorkspace && tool === taskChangesTool && ctx.onlyTools!.includes('read'))) : all;
 }
 

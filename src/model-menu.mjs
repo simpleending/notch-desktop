@@ -1,4 +1,5 @@
 import { uiMessage } from "./ui-messages.mjs";
+import {createConnectionPanel} from './connection-panel.mjs';
 import {createStrataPanel} from './strata-panel.mjs';
 import {createColibriPanel} from './colibri-panel.mjs';
 import { createLoadingSkeleton } from './loading-skeleton.mjs';
@@ -9,8 +10,9 @@ const logo = name => new URL(`./providers/${name}.svg`,import.meta.url).href;
 const formatContext = tokens => `${Math.round(tokens/1024)}K`;
 const formatSize = bytes => `${(bytes/2**30).toFixed(1)} GiB`;
 export const isModelSelectable = (row, options = [], loading = false) => row.enabled && !loading && options.some(option=>option.value===row.key && !option.disabled);
-export const modelSource = row => row.provider === 'openrouter' ? 'Cloud · OpenRouter' : `Local · ${{ollama:'Ollama',mlx:'MLX',colibri:'Colibri (experimental)',strata:'Strata (experimental)'}[row.provider] || row.provider}`;
-export const needsLocalModelSetup = state => Array.isArray(state?.models) && !state.discoveryWarning && !state.models.some(row=>row.provider!=='openrouter' && row.enabled && row.tools!==false);
+const managed = row => row.provider!=='openrouter' && !row.connection;
+export const modelSource = row => row.connection ? (row.local?'Local':'Cloud')+' · '+row.description : row.provider === 'openrouter' ? 'Cloud · OpenRouter' : `Local · ${{ollama:'Ollama',mlx:'MLX',colibri:'Colibri (experimental)',strata:'Strata (experimental)'}[row.provider] || row.provider}`;
+export const needsLocalModelSetup = state => Array.isArray(state?.models) && !state.discoveryWarning && !state.models.some(row=>(managed(row)||row.local) && row.enabled && row.tools!==false);
 const setupWindows=new WeakSet();
 export const readyModels = (rows, options, { query = '', current, recent = [] } = {}) => {
   const search = query.trim().toLowerCase();
@@ -34,6 +36,7 @@ const moveItem = (list, from, to) => {
 /** Keep the workbench's popover focus/dismissal behavior and composer selection callback. */
 export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent }, useTheme) {
   const h = React.createElement;
+  const ConnectionPanel=createConnectionPanel(React);
   const ColibriPanel=createColibriPanel(React),StrataPanel=createStrataPanel(React);
   const LoadingSkeleton=createLoadingSkeleton(React);
   return function ModelMenu(props) {
@@ -133,7 +136,7 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
     const all = (state?.models || []).map(row=>mountedKeys===null || row.provider!=='ollama' ? row : {...row,running:mountedKeys.includes(row.key)});
     const current = all.find(row=>row.key===props.value) || ((!props.value || props.value==='auto') ? all.find(row=>row.key===state?.defaultModel) : undefined);
     const native = props.options?.find(row=>row.value===props.value);
-    const local = current && current.provider!=='openrouter';
+    const local = current && managed(current);
     const contextChoices = current?.availableContextWindows.filter(tokens=>!local || tokens<=131072 || extended || current.requestedContextWindow===tokens) || [];
     const label = current?.displayName || native?.label || (props.loading?'Loading models…':props.fallbackLabel || 'Choose model');
     const currentLoaded=current?.running ?? mountedKeys?.includes(props.value);
@@ -143,7 +146,7 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
     const connectForm = (tab==='cloud' && !connected) || (tab==='hub' && !connected && optional);
     const selectable = row => props.manageOnly ? row.enabled && !props.loading : isModelSelectable(row,props.options,props.loading);
     const chain = current?.provider==='openrouter' ? normalizeOpenRouterFallbacks(current.key, state?.fallbacks?.[current.key]) : [];
-    const loaded=all.filter(row=>row.key!=='auto'&&row.provider!=='openrouter'&&row.running);
+    const loaded=all.filter(row=>row.key!=='auto'&&managed(row)&&row.running);
     const choose=async row=>{
       await props.onSelect(row.key);
       if(props.manageOnly)return;
@@ -162,7 +165,7 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
       }finally{setRuntimeMessage('');setRuntimeKey('');}
     });
     const ejectOnRightClick=(event,row)=>{
-      if(!row.running || row.provider==='openrouter')return;
+      if(!row.running || !managed(row))return;
       event.preventDefault();
       if(!busy && !props.disabled)void changeRuntime(row,'eject');
     };
@@ -177,14 +180,14 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
         return;
       }
       if(!selectable(row))return;
-      if(row.provider!=='openrouter' && (!row.running || row.key===current?.key)){void changeRuntime(row,'toggle');return;}
+      if(managed(row) && (!row.running || row.key===current?.key)){void changeRuntime(row,'toggle');return;}
       void act(()=>choose(row));
     };
     const keyboard = event => focusModelOption(event, list.current);
-    const tabs = [['installed','Installed'],['hub','Hugging Face'],['cloud','OpenRouter'],['colibri','Colibri'],['strata','Strata']];
+    const tabs = [['installed','Installed'],['hub','Hugging Face'],['cloud','OpenRouter'],['apis','APIs'],['colibri','Colibri'],['strata','Strata']];
     const switchTab = name => { focusSearch.current=name==='ready' || tab==='ready';setTab(name);setSearch('');setKey('');setConfirm(null);setError(''); setFallbacksOpen(false); setPickingFallback(false); };
     const cloudRows = pickingFallback ? fallbackCandidates(cloud, current?.key, chain) : cloud;
-    const filtered = tab==='ready'?readyModels(all,props.options,{query:search,current:current?.key,recent}):tab==='hub'?(hub?.query?.toLowerCase()===search.trim().toLowerCase()?hub.models:[]):(tab==='cloud'?cloudRows:all.filter(row=>row.provider!=='openrouter')).filter(row=>`${row.displayName || row.repo} ${row.key || ''} ${modelSource(row)}`.toLowerCase().includes(search.trim().toLowerCase()));
+    const filtered = tab==='ready'?readyModels(all,props.options,{query:search,current:current?.key,recent}):tab==='hub'?(hub?.query?.toLowerCase()===search.trim().toLowerCase()?hub.models:[]):(tab==='cloud'?cloudRows:all.filter(managed)).filter(row=>`${row.displayName || row.repo} ${row.key || ''} ${modelSource(row)}`.toLowerCase().includes(search.trim().toLowerCase()));
     const loading = tab==='hub'?hubLoading:tab==='cloud'?cloudLoading:stateLoading || !!props.loading;
     const showSkeleton = loading && !filtered.length && !displayError;
     const disabledRow = row => busy || (tab === 'hub' ? hubLoading || job?.state === 'running' : (pickingFallback ? !row.enabled : !selectable(row)) || tab === 'cloud' && cloudLoading);
@@ -202,6 +205,14 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
           key:name,id:`${id}-${name}`,type:'button',role:'tab','aria-selected':tab===name,'aria-controls':`${id}-panel`,tabIndex:tab===name?0:-1,
           onClick:()=>switchTab(name),onKeyDown:focusModelTab},
           name==='hub'?h('img',{src:logo('huggingface'),alt:'',width:18,height:18}):name==='cloud'?h('img',{src:logo(resolvedTheme?.endsWith('-dark')?'openrouter-dark':'openrouter-light'),alt:'',width:18,height:18}):null,title))):null,
+        tab==='apis'?h('section',{id:`${id}-panel`,role:'tabpanel','aria-labelledby':`${id}-${tab}`,className:'notch-model-panel'},
+          h(ConnectionPanel,{rows:all.filter(row=>row.connection),persistent:state?.persistentKeys,busy,error,
+            change:(action,value,success)=>act(async()=>{
+              const data=await api.connection(action,value);
+              setState(data);
+              props.onOpenChange?.(true);
+              success();
+            })})):
         tab==='strata'?h('section',{id:`${id}-panel`,role:'tabpanel','aria-labelledby':`${id}-${tab}`,className:'notch-model-panel'},h(StrataPanel,{api,job,cached:strata,onCatalog:setStrata,onStatus:value=>setState(previous=>({...previous,...value})),onInstalled:async show=>{await reload(true);props.onOpenChange?.(true);if(show)switchTab('installed');}})):
         tab==='colibri'?h('section',{id:`${id}-panel`,role:'tabpanel','aria-labelledby':`${id}-${tab}`,className:'notch-model-panel'},h(ColibriPanel,{api,job,cached:colibri,onCatalog:setColibri,onStatus:value=>setState(previous=>({...previous,...value})),onInstalled:async show=>{await reload(true);props.onOpenChange?.(true);if(show)switchTab('installed');}})):h('section',{id:`${id}-panel`,role:tab==='ready'?undefined:'tabpanel','aria-labelledby':tab==='ready'?undefined:`${id}-${tab}`,className:'notch-model-panel'},
           tab!=='ready'?h('p',{className:'notch-model-note'},tab==='installed'?'Local models. Memory fit is an estimate.':tab==='hub'?'Download local models. Memory and coding-tool support are checked before use.':'Cloud models via OpenRouter. Connect a key to use them; provider charges apply.'):null,
@@ -233,7 +244,7 @@ export function createModelMenu(React, { Popover, PopoverTrigger, PopoverContent
           !filtered.length && !loading && !displayError && !confirm?h('p',{className:'notch-model-note'},tab==='ready'?(search?'No matching ready models.':'No models are ready. Open Manage models to download a model or connect OpenRouter.'):tab==='hub'?'No compatible weights on this page. Try another search or load more.':pickingFallback?'No other tool-capable OpenRouter models match.':'No matching models.'):null,
           loading && filtered.length?h('p',{role:'status',className:'notch-model-note'},'Updating models…'):null,
           tab==='hub' && !confirm && hub?.query?.toLowerCase()===search.trim().toLowerCase() && Number.isSafeInteger(hub.nextPage)?h('button',{type:'button',className:'notch-model-link',disabled:hubLoading || busy,onClick:()=>void loadHub(hub.nextPage)},hubLoading?'Loading…':'Load more models'):null,
-          tab!=='ready' && tab!=='hub' && current && (tab==='cloud')===(current.provider==='openrouter')?h(React.Fragment,null,
+          tab!=='ready' && tab!=='hub' && current && !current.connection && (tab==='cloud')===(current.provider==='openrouter')?h(React.Fragment,null,
             h('label',{className:'notch-model-context'},h('span',null,'Context limit',h('small',null,local?'Automatic mode checks available memory before each request.':'Applies to the next request. Earlier messages are summarized automatically when needed.')),h('select',{'aria-label':'Context limit',value:local && !current.requestedContextWindow?'auto':current.defaultContextWindow,disabled:busy || props.disabled,onChange:event=>void act(async()=>{const data=await api.context(current.key,event.target.value==='auto'?'auto':Number(event.target.value));setState(data);})},
               local?h('option',{value:'auto'},`Auto · ${formatContext(current.recommendedContextWindow || current.defaultContextWindow)}`):null,...contextChoices.map(tokens=>h('option',{key:tokens,value:tokens},formatContext(tokens))))),
             local && current.availableContextWindows.includes(262144)?h('label',{className:'notch-model-note'},h('input',{type:'checkbox',checked:extended,onChange:event=>{setExtended(event.target.checked);try{localStorage.setItem('notch.models.extendedContext',event.target.checked?'1':'0');}catch{}}}),' Show extended context (256K)'):null,

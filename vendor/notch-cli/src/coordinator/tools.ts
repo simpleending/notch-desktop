@@ -6,7 +6,7 @@
  *   - agent_send_message — continue an existing worker (no-op for one-shot workers)
  *   - agent_stop         — abort a running worker
  *
- * All three tools share the module-scoped registry exported from runtime.ts
+ * All three tools share the current turn’s registry from runtime.ts
  * so the loop's pollPendingAgents() hook can see in-flight completions.
  *
  * Copyright 2026 Driftrail. Apache-2.0.
@@ -93,7 +93,10 @@ export const agentSpawnTool: NotchTool<typeof spawnParameters> = {
     const abortController = new AbortController();
     // Build a fresh tool context for the worker — coordinator mode is NOT
     // inherited, so workers get their full tool map.
-    const workerCtx = { ...ctx, coordinatorMode: false };
+    const abortSignal = ctx.abortSignal
+      ? AbortSignal.any([ctx.abortSignal, abortController.signal])
+      : abortController.signal;
+    const workerCtx = { ...ctx, coordinatorMode: false, abortSignal };
 
     const completionPromise: Promise<SubagentResult> =
       subagent_type === 'builtin'
@@ -137,7 +140,7 @@ export const agentSpawnTool: NotchTool<typeof spawnParameters> = {
     completionPromise
       .then((result) => {
         entry.result = result;
-        if (abortController.signal.aborted) {
+        if (abortSignal.aborted) {
           entry.status = 'killed';
         } else if (result.error) {
           entry.status = 'failed';
@@ -154,7 +157,7 @@ export const agentSpawnTool: NotchTool<typeof spawnParameters> = {
           iterations: 0,
           error: err?.message ?? String(err),
         };
-        entry.status = abortController.signal.aborted ? 'killed' : 'failed';
+        entry.status = abortSignal.aborted ? 'killed' : 'failed';
       });
 
     return {
@@ -261,15 +264,11 @@ export const agentStopTool: NotchTool<typeof stopParameters> = {
       };
     }
     entry.abortController.abort();
-    // The subagent runtime does not currently honor AbortController during a
-    // model stream — the signal is still raised so callers can observe
-    // cancellation intent, and the final status will flip to 'killed' once
-    // the worker's promise settles.
     return {
       content: JSON.stringify({
         status: 'abort_signaled',
         agent_id: params.id,
-        note: 'Abort signal sent. The worker will finish its current step and then report back with status="killed".',
+        note: 'Stopping the worker. Its final status will be reported after cleanup.',
       }),
     };
   },

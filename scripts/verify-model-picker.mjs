@@ -27,7 +27,7 @@ try{
       await page.getByRole('searchbox',{name:'Search ready models',exact:true}).waitFor();
       assert.equal(await page.getByRole('tab').count(),0);
       await page.getByRole('button',{name:'Manage models…',exact:true}).click();
-      for(const name of ['Installed','Hugging Face','OpenRouter','Colibri']){
+      for(const name of ['Installed','Hugging Face','OpenRouter','APIs','Colibri','Strata']){
         const tab=page.getByRole('tab',{name,exact:true});await tab.click();
         await page.waitForFunction(id=>document.getElementById(id)?.getAttribute('aria-selected')==='true',await tab.getAttribute('id'));
         // Waiting for the real tab to stop moving also covers popover resize animations.

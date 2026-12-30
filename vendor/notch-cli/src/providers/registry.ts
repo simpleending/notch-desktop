@@ -54,7 +54,7 @@ export class MissingApiKeyError extends Error {
 
 export const MODEL_CATALOG: Partial<Record<NotchModelId, NotchModelInfo>> = {};
 
-function assertDirectEndpoint(value?: string): void {
+export function assertDirectEndpoint(value?: string): void {
   if (!value) return;
   const host = new URL(value.includes('://') ? value : `http://${value}`).hostname.toLowerCase();
   if (host === 'freesyntax.dev' || host.endsWith('.freesyntax.dev') || (host.startsWith('acemagnifique--notch-serve-') && host.endsWith('.modal.run'))) {

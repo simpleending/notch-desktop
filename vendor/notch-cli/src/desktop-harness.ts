@@ -2,9 +2,14 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import type { ModelMessage } from 'ai';
-import { loadConfig, selectModel } from './config.js';
+import { loadConfig } from './config.js';
 import { resolveModel } from './providers/registry.js';
-import { isByokRef, parseByokRef } from './providers/byok.js';
+import { findByokProvider, isByokRef, parseByokRef } from './providers/byok.js';
+export { AgentTeam } from './agent/team.js';
+export { localRoute, teamLayouts } from './agent/team-policy.js';
+export { parseByokRef, validateByokConfig, findByokProvider } from './providers/byok.js';
+export { chatBaseUrl } from './providers/chat-endpoint.js';
+export { assertDirectEndpoint } from './providers/registry.js';
 import { ollamaContextLength } from './providers/ollama-transport.js';
 import { runAgentLoop, buildSystemPrompt, type AgentConfig } from './agent/loop.js';
 import { CheckpointManager } from './agent/checkpoints.js';
@@ -96,8 +101,8 @@ export async function runDesktopTurn(turn: DesktopTurn) {
   if (!['approve', 'read-only', 'full-access'].includes(turn.accessMode)) throw new Error('Invalid desktop access mode.');
   turn.signal.throwIfAborted();
   const configRoot = turn.remoteWorkspace ? os.homedir() : cwd;
-  const config = await loadConfig({ projectRoot: configRoot });
-  const selection = { ...(turn.model && turn.model !== 'auto' ? selectModel(config.models.chat, { model: turn.model }) : config.models.chat),
+  const config = await loadConfig({ projectRoot: configRoot }, { model: turn.model === 'auto' ? undefined : turn.model });
+  const selection = { ...config.models.chat,
     ...(turn.baseUrl ? { baseUrl: turn.baseUrl } : {}),
     ...(turn.apiKey ? { apiKey: turn.apiKey } : {}),
     ...(turn.maxOutputTokens ? { maxOutputTokens: turn.maxOutputTokens } : {}),
@@ -108,8 +113,10 @@ export async function runDesktopTurn(turn: DesktopTurn) {
     ...(Array.isArray(turn.fallbacks) && turn.fallbacks.length ? { fallbacks: turn.fallbacks } : {}),
   };
   const provider = selection.byokProvider || (isByokRef(selection.model) ? parseByokRef(selection.model).provider : undefined);
-  if (provider === 'openrouter') {
-    selection.baseUrl = 'https://openrouter.ai/api/v1';
+  if (provider && ['openrouter', 'openai', 'anthropic', 'google', '__custom__'].includes(provider)) {
+    if (!turn.apiKey) throw new Error('Connect a provider in Manage models.');
+    selection.baseUrl = provider === '__custom__' ? turn.baseUrl : findByokProvider(provider)?.baseUrl;
+    if (!selection.baseUrl) throw new Error('Choose an API endpoint in Manage models.');
     delete selection.headers; delete selection.byokHeaders; delete selection.byokApiShape;
   }
   if (provider === 'ollama' && selection.baseUrl?.replace(/\/v1\/?$/, '') === 'http://127.0.0.1:11436') {
@@ -169,8 +176,14 @@ export async function runDesktopTurn(turn: DesktopTurn) {
   ctx.mcpTools = mcp?.tools ?? [];
   // The workbench's `tools` array selects built-ins; enabled MCP servers supply their own catalog.
   if (ctx.onlyTools?.length) ctx.onlyTools = [...ctx.onlyTools, ...ctx.mcpTools.map(tool => tool.name)];
+  const bundled = new Set(['builtin', 'extension-market', 'node-repl', 'browser-use']);
+  const optional = mcp?.status.filter(row => bundled.has(row.name) && turn.mcpServers?.[row.name]?.type === 'sdk') ?? [];
   try {
     return await runAgentLoop(turn.messages, {
+      workbenchTools: new Set(optional.flatMap(row => row.tools.map(tool => tool.name))),
+      onWorkbenchToolsDeferred: () => turn.onMcpStatus?.(mcp!.status.map(row => optional.includes(row)
+        ? { name: row.name, status: 'disabled', tools: [], error: 'The selected context is too small for these workbench tools.' }
+        : row)),
       model: resolveModel(selection), modelId: selection.model,
       contextProvider: provider, contextBaseUrl: selection.baseUrl,
       contextWindows: turn.automaticContext ? turn.availableContextWindows?.filter(n => n <= (turn.nativeContextWindow ?? 262144)) : undefined,

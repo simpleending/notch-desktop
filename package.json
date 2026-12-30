@@ -44,7 +44,7 @@
     "@cursor/sdk": "1.0.38",
     "@earendil-works/pi-ai": "^1.2.0",
     "@ff-labs/fff-node": "0.11.0",
-    "@freesyntax/notch-cli": "0.7.38",
+    "@freesyntax/notch-cli": "0.8.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "ai": "^7.0.138",
