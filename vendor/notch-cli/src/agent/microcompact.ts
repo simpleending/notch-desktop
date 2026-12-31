@@ -156,6 +156,10 @@ export function microcompact(
       // Already cleared? skip (idempotent).
       if (toolResultValue(b) === MICROCOMPACT_CLEARED_MESSAGE) return block;
 
+      // A short failure is why the next steps happened. Keep it.
+      const value = toolResultValue(b) as { isError?: unknown } | undefined;
+      if (value?.isError && serializedLength(value) <= 1200) return block;
+
       savedChars += Math.max(0, serializedLength(toolResultValue(b)) - MICROCOMPACT_CLEARED_MESSAGE.length);
       cleared++;
       touched = true;

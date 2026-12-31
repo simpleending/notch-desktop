@@ -5,11 +5,12 @@ Keep the original messages in the session and make a smaller, temporary list for
 ## Request policy
 
 1. Reserve output, safety, system and tool-schema space using the current context policy. Respect the running correction from measured provider usage. When estimated history reaches 80% of its remaining allowance, consider shrinking the request.
-2. Only the Ollama, Ollama Anthropic, MLX, Colibri and Strata ID prefixes opt into this path. A prefix is a routing decision. It does not imply runtime or GPU compatibility. Custom endpoints and cloud IDs keep their existing policies.
+2. The local path covers Ollama, Ollama Anthropic, MLX, Colibri, Strata and loopback Chat Completions endpoints. The selected provider and endpoint determine which path runs.
 3. Consider only prior turns. Fold repeated successful text output from read, grep or glob into references to the newest matching output of the same tool. Keep message order, user text, call and result IDs, tool metadata, errors and the entire active turn. Leave structured, non-text outputs alone.
 4. If identical copies alone do not fit, retain the beginning and end of older long reads and mark the omitted middle. Only use this view if it passes the estimate. It is intentionally lossy on the wire. A later read can see a newer disk state. The session keeps the unabridged originals when this path succeeds.
-5. If neither view fits, the older cleanup and context policies still apply. These can clear older results, grow an automatically managed context in the desktop application, summarize, or report an oversized request. The optimization never authorizes a tool or changes the selected model. It cannot make an oversized active request fit.
+5. When the preview still exceeds the budget, the desktop can grow an automatic local window first. Old tool output is cleared only if doing so will free enough space. Otherwise Notch keeps the current request, recent tool rounds and a bounded record of previous requests, files, commands and recent errors. A single oversized request may still require a larger window.
 6. The first successful projection is reused for the initial step. Following steps recompute from history. Provider usage correction uses the messages actually submitted. The common ASCII estimate has a fast path with equivalent counting for multilingual inputs.
+7. Under pressure, local turns use the record immediately. The CLI can also prepare a summary between turns. The desktop leaves idle models alone. Cloud sessions can request a summary once history reaches 65% and use it at 80%. A provider can charge for this request even if the summary is discarded. Token-limited desktop automations count summary usage and skip background summaries.
 
 ## Tool definitions in local read-only mode
 

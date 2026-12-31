@@ -29,6 +29,6 @@ test('manual pin is carried through normal chat and compaction requests; automat
  const turn={cwd,sessionId:'pin',model:'ollama/fixture',baseUrl:'http://127.0.0.1:18888',contextWindow:8192,maxOutputTokens:512,tools:[],accessMode:'read-only',signal:AbortSignal.timeout(15000),checkpoints:new CheckpointManager(),approve:async()=>false};
  await runDesktopTurn({...turn,messages:[{role:'user',content:'Hello'}]});assert.equal(bodies[0].keep_alive,undefined);bodies.length=0;
  const messages=[{role:'user',content:'Preserve this task.'}];for(let i=0;i<24;i++)messages.push({role:'user',content:'Completed work '+i},{role:'assistant',content:'Earlier context. '.repeat(180)});messages.push({role:'user',content:'Continue.'});
- assert.equal((await runDesktopTurn({...turn,ollamaKeepAlive:-1,messages})).text,'HELLO');
- assert(bodies.some(body=>!body.stream),'Compaction must use the same pin.');assert(bodies.every(body=>body.keep_alive===-1));
+ const result=await runDesktopTurn({...turn,ollamaKeepAlive:-1,messages});assert.equal(result.text,'HELLO');
+ assert.equal(result.compressed,true);assert(bodies.length&&bodies.every(body=>body.stream),'Local compaction uses the work record and sends no model request.');assert(bodies.every(body=>body.keep_alive===-1),'Every request keeps the pin.');
 });

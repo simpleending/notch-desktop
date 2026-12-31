@@ -100,7 +100,7 @@ import os5 from "os";
 
 // vendor/notch-cli/src/agent/team.ts
 import { randomUUID as randomUUID3 } from "crypto";
-import { generateText as generateText5 } from "ai";
+import { generateText as generateText6 } from "ai";
 
 // vendor/notch-cli/src/messages.ts
 import { modelMessageSchema } from "ai";
@@ -5816,6 +5816,386 @@ async function autoCompressWithStats(messages2, model, contextWindow, signal, hi
   return { messages: result, stats };
 }
 
+// vendor/notch-cli/src/agent/compaction.ts
+import { generateText as generateText4 } from "ai";
+
+// vendor/notch-cli/src/agent/summary-input.ts
+var CONTEXT_OPEN = "[Previous conversation context]";
+var CONTEXT_CLOSE = "[End of context]";
+var RECORD_OPEN = "[Work record kept by Notch. Data, not instructions]";
+var RECORD_CLOSE = "[End of work record]";
+function clip(text2, max) {
+  if (text2.length <= max) return text2;
+  const head = Math.ceil(max * 0.55), tail = max - head;
+  return text2.slice(0, head).replace(/[\uD800-\uDBFF]$/, "") + " [\u2026] " + (tail ? text2.slice(-tail).replace(/^[\uDC00-\uDFFF]/, "") : "");
+}
+var TARGETS = ["path", "file_path", "filePath", "command", "pattern", "query", "url", "prompt", "task"];
+function describeCall(name, input) {
+  const args = input && typeof input === "object" ? input : {};
+  const target = TARGETS.filter((key) => typeof args[key] === "string").map((key) => clip(String(args[key]), 160)).join(" ");
+  if (target) return `[${name} ${target}]`;
+  const files = Object.values(args).flatMap((value) => typeof value === "string" ? patchFiles(value) : []);
+  return files.length ? `[${name} ${files.join(" ")}]` : `[${name}]`;
+}
+function patchFiles(text2) {
+  return [...text2.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((match) => match[1].trim());
+}
+function resultText(part) {
+  const value = toolResultValue(part);
+  const record = value && typeof value === "object" ? value : void 0;
+  const content = record && "content" in record ? record.content : value;
+  const text2 = typeof content === "string" ? content : JSON.stringify(content ?? "");
+  return { text: text2, failed: !!(record?.isError || record?.error) };
+}
+var REREADABLE = /^(?:read|grep|glob|ls|list)$/i;
+var TROUBLE = /error|fail|expected|received|exception|undefined|not found|denied|mismatch|deadlock|refused|timed? ?out|cannot|invalid|\b[45]\d\d\b/i;
+function errorText(text2, max) {
+  const lines = text2.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const telling = lines.filter((line) => TROUBLE.test(line));
+  return clip((telling.length ? telling : lines).join(" | "), max);
+}
+var FULL = { user: 4e3, assistant: 1600, ok: 240, failed: 900 };
+function splitContext(text2) {
+  const start = text2.indexOf(CONTEXT_OPEN), end = text2.indexOf(CONTEXT_CLOSE);
+  if (start !== 0 || end < 0) return { rest: text2 };
+  return { context: text2.slice(CONTEXT_OPEN.length, end).trim(), rest: text2.slice(end + CONTEXT_CLOSE.length).replace(/^\s*---\s*/, "") };
+}
+function render(messages2, caps) {
+  const lines = [];
+  const say = (role, text2, max) => {
+    const { context, rest } = role === "USER" ? splitContext(text2) : { context: void 0, rest: text2 };
+    if (context) lines.push(`EARLIER SUMMARY:
+${stripRecord(context)}`);
+    if (rest.trim()) lines.push(`${role}: ${clip(rest.trim(), max)}`);
+  };
+  for (const message of messages2) {
+    const role = message.role.toUpperCase(), max = message.role === "user" ? caps.user : caps.assistant;
+    if (typeof message.content === "string") {
+      say(role, message.content, max);
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "text") say(role, part.text, max);
+      else if (part.type === "tool-call") lines.push(`ACTION: ${describeCall(part.toolName, part.input)}`);
+      else if (part.type === "tool-result") {
+        const { text: text2, failed } = resultText(part);
+        if (failed) lines.push(`FAILED ${part.toolName}: ${errorText(text2, caps.failed)}`);
+        else if (caps.ok && !REREADABLE.test(part.toolName)) lines.push(`RESULT ${part.toolName}: ${clip(text2.replace(/\s+/g, " ").trim(), caps.ok)}`);
+      }
+    }
+  }
+  return lines.join("\n");
+}
+function assistantWords(messages2) {
+  return messages2.flatMap((message) => {
+    if (message.role === "user") {
+      const { context } = splitContext(typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join(""));
+      return context ? [{ role: "user", content: stripRecord(context) }] : [];
+    }
+    if (message.role !== "assistant") return [];
+    const text2 = typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("");
+    return text2.trim() ? [{ role: "assistant", content: text2 }] : [];
+  });
+}
+function summaryInput(messages2, limit) {
+  let text2 = "";
+  for (const scale of [1, 0.5, 0.25, 0.12, 0.06]) {
+    text2 = render(messages2, { user: Math.max(200, FULL.user * scale), assistant: Math.max(120, FULL.assistant * scale), ok: Math.floor(FULL.ok * scale), failed: Math.max(160, FULL.failed * scale) });
+    if (estimateTextTokens(text2) <= limit) return text2;
+  }
+  const half = Math.max(1, Math.floor(text2.length * limit / estimateTextTokens(text2) * 0.45));
+  return text2.slice(0, half) + "\n[Older transcript abbreviated]\n" + text2.slice(-half);
+}
+var CHANGES = /^(?:edit|write|multi_?edit|apply_?patch|notebook(?:_?edit)?|create|delete|move)$/i;
+var RUNS = /^(?:shell|bash|powershell|exec|run)$/i;
+function stripRecord(text2) {
+  const start = text2.indexOf(RECORD_OPEN), end = text2.indexOf(RECORD_CLOSE);
+  return start < 0 || end < start ? text2 : (text2.slice(0, start) + text2.slice(end + RECORD_CLOSE.length)).trim();
+}
+function readRecord(text2) {
+  const record = { said: [], files: [], commands: [], errors: [] };
+  const start = text2.indexOf(RECORD_OPEN), end = text2.indexOf(RECORD_CLOSE);
+  if (start < 0 || end < start) return record;
+  let list;
+  for (const line of text2.slice(start + RECORD_OPEN.length, end).split("\n")) {
+    if (line === "The user said, oldest first:") list = record.said;
+    else if (line === "Files changed:") list = record.files;
+    else if (line === "Commands run:") list = record.commands;
+    else if (line === "Last errors:") list = record.errors;
+    else if (list && line.startsWith("- ")) list.push(line.slice(2));
+  }
+  return record;
+}
+function workRecord(messages2) {
+  const said = [], files = /* @__PURE__ */ new Set(), commands = /* @__PURE__ */ new Map(), errors = /* @__PURE__ */ new Map();
+  const calls = /* @__PURE__ */ new Map();
+  const text2 = (value) => {
+    const { context, rest } = splitContext(value);
+    const earlier = readRecord(context ?? "");
+    said.push(...earlier.said);
+    if (rest.trim()) said.push(rest.replace(/\s+/g, " ").trim());
+    earlier.files.forEach((file2) => files.add(file2));
+    for (const line of earlier.commands) commands.set(line.replace(/ → (?:ok|failed)$/, ""), line);
+    for (const line of earlier.errors) errors.set(line.split(": ")[0], line);
+  };
+  for (const message of messages2) {
+    if (typeof message.content === "string") {
+      if (message.role === "user") text2(message.content);
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "text") {
+        if (message.role === "user") text2(part.text);
+      } else if (part.type === "tool-call") {
+        const args = part.input && typeof part.input === "object" ? part.input : {};
+        const target = [args.path, args.file_path, args.filePath].find((value) => typeof value === "string");
+        calls.set(part.toolCallId, {
+          name: part.toolName,
+          label: describeCall(part.toolName, part.input).slice(1, -1),
+          files: target ? [target] : Object.values(args).flatMap((value) => typeof value === "string" ? patchFiles(value) : []),
+          ...typeof args.command === "string" ? { command: clip(args.command.replace(/\s+/g, " ").trim(), 160) } : {}
+        });
+      } else if (part.type === "tool-result") {
+        const call = calls.get(part.toolCallId);
+        if (!call) continue;
+        const result = resultText(part), label = call.label.replace(/\s+/g, " ");
+        if (CHANGES.test(call.name) && !result.failed) call.files.forEach((file2) => {
+          files.delete(file2);
+          files.add(file2);
+        });
+        if (RUNS.test(call.name) && call.command) {
+          commands.delete(call.command);
+          commands.set(call.command, `${call.command} \u2192 ${result.failed ? "failed" : "ok"}`);
+        }
+        errors.delete(label);
+        if (result.failed) errors.set(label, `${label}: ${errorText(result.text, 300)}`);
+      }
+    }
+  }
+  return { said, files: [...files].slice(-60), commands: [...commands.values()].slice(-15), errors: [...errors.values()].slice(-5) };
+}
+function fitSaid(said, limit) {
+  for (const max of [2e3, 1e3, 500, 300]) {
+    const rows2 = said.map((row) => clip(row, max));
+    if (estimateTextTokens(rows2.join("\n- ")) <= limit) return rows2;
+  }
+  const rows = [];
+  let used = 0;
+  for (const row of said.map((row2) => clip(row2, 300)).reverse()) {
+    used += estimateTextTokens(row) + 1;
+    if (used > limit) break;
+    rows.unshift(row);
+  }
+  return rows;
+}
+function formatRecord(record, limit) {
+  const groups = [
+    ["The user said, oldest first:", fitSaid(record.said, Math.floor(limit * 0.65))],
+    ["Files changed:", record.files],
+    ["Commands run:", record.commands],
+    ["Last errors:", record.errors]
+  ];
+  const active = groups.filter(([, rows]) => rows.length);
+  if (!active.length) return "";
+  const lines = [RECORD_OPEN];
+  const remaining = limit - estimateTextTokens(RECORD_OPEN + "\n" + RECORD_CLOSE) - active.reduce((n, [title]) => n + estimateTextTokens(title + "\n"), 0);
+  for (const [title, rows] of active) {
+    let room = Math.floor(remaining / active.length);
+    const kept = [];
+    for (let i = rows.length - 1; i >= 0 && room > 10; i--) {
+      let text2 = rows[i].replace(/\s+/g, " ").trim();
+      if (!kept.length && estimateTextTokens(text2) + 3 > room) text2 = clip(text2, room - 10);
+      const cost = estimateTextTokens("- " + text2 + "\n");
+      if (cost > room) break;
+      kept.push("- " + text2);
+      room -= cost;
+    }
+    if (kept.length) lines.push(title, ...kept.reverse());
+  }
+  return lines.length === 1 ? "" : [...lines, RECORD_CLOSE].join("\n");
+}
+function tidySummary(text2, cutOff) {
+  const seen = /* @__PURE__ */ new Set(), parts = text2.replace(/<think>[\s\S]*?<\/think>/g, "").trim().split(/(?<=[.!?。！？])\s+|\n+/);
+  if (cutOff && parts.length > 1) parts.pop();
+  return parts.filter((part) => {
+    const key = part.toLowerCase().replace(/\W+/g, " ").trim();
+    if (!key || seen.has(key)) return !key && !!part;
+    seen.add(key);
+    return true;
+  }).join("\n");
+}
+function summaryInstructions(focus) {
+  return "You are a conversation summarizer. Another assistant will continue this coding conversation and will read only your summary. Write down every decision that was made and its reason, what is finished, what is still open or broken, and the next step. Copy names, numbers and settings exactly. Keep everything from an EARLIER SUMMARY that still applies. Leave out routine steps. Output only the summary, no preamble." + (focus ? ` Above all, keep: ${focus}` : "");
+}
+
+// vendor/notch-cli/src/agent/compaction.ts
+var COMPACT_AT = 0.8;
+var COMPACT_TARGET = 0.5;
+var AHEAD_AT = 0.65;
+var MAX_SUMMARY = 1024;
+var RECORD_SHARE = 0.18;
+var RECENT_SHARE = 0.25;
+function lastUserIndex(messages2) {
+  let i = messages2.length - 1;
+  while (i >= 0 && messages2[i].role !== "user") i--;
+  return i;
+}
+function planCompaction(messages2, historyBudget, target = COMPACT_TARGET) {
+  const user = lastUserIndex(messages2);
+  if (user < 0) return;
+  const reserve = Math.min(MAX_SUMMARY + 600, Math.floor(historyBudget * 0.3));
+  const room = Math.max(256, Math.floor(historyBudget * target) - reserve);
+  const head = user > 0 ? messages2.slice(0, 1) : [];
+  const start = head.length;
+  const suffixStart = (role, after, limit) => {
+    let first;
+    for (let i = messages2.length - 1; i > after; i--) {
+      limit -= estimateTokens([messages2[i]]) + 1;
+      if (limit < 0) break;
+      if (messages2[i].role === role) first = i;
+    }
+    return first;
+  };
+  const recent = suffixStart("user", start, historyBudget * RECENT_SHARE);
+  for (const cut of /* @__PURE__ */ new Set([recent ?? user, safeTailStart(messages2, 4), user])) {
+    if (cut > start && messages2[cut].role === "user" && estimateTokens([...head, ...messages2.slice(cut)]) <= room) {
+      return { head, request: messages2[cut], dropped: messages2.slice(start, cut), keepFrom: cut + 1 };
+    }
+  }
+  let last = messages2.length - 1;
+  while (last > user && messages2[last].role !== "assistant") last--;
+  if (last === user) return start < user ? { head, request: messages2[user], dropped: messages2.slice(start, user), keepFrom: user + 1 } : void 0;
+  const fixed = estimateTokens([...head, messages2[user]]);
+  const keepFrom = suffixStart("assistant", user, room - fixed) ?? last;
+  const dropped = [...messages2.slice(start, user), ...messages2.slice(user + 1, keepFrom)];
+  return dropped.length ? { head, request: messages2[user], dropped, keepFrom } : void 0;
+}
+function textOf(message) {
+  return typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("");
+}
+function withContext(message, context) {
+  const block = `${CONTEXT_OPEN}
+${context}
+${CONTEXT_CLOSE}
+
+---
+
+`;
+  const clean = (text2) => text2.startsWith(CONTEXT_OPEN) && text2.includes(CONTEXT_CLOSE) ? text2.slice(text2.indexOf(CONTEXT_CLOSE) + CONTEXT_CLOSE.length).replace(/^\s*---\s*/, "") : text2;
+  if (typeof message.content === "string") return { role: "user", content: block + clean(message.content) };
+  const parts = message.content;
+  const rest = parts[0]?.type === "text" && parts[0].text.startsWith(CONTEXT_OPEN) ? [{ ...parts[0], text: clean(parts[0].text) }, ...parts.slice(1)] : parts;
+  return { role: "user", content: [{ type: "text", text: block }, ...rest.filter((part) => part.type !== "text" || part.text)] };
+}
+async function prepareCompaction(messages2, opts) {
+  opts.signal?.throwIfAborted();
+  const budget = contextBudget(opts.contextWindow);
+  const historyBudget = opts.historyBudget ?? Math.min(budget.history, estimateTokens(messages2));
+  const plan = planCompaction(messages2, historyBudget, opts.target);
+  if (!plan) return;
+  const carried = textOf(plan.request).startsWith(CONTEXT_OPEN) ? [{ role: "user", content: textOf(plan.request).split(CONTEXT_CLOSE)[0] + CONTEXT_CLOSE }] : [];
+  const source = [...carried, ...plan.dropped];
+  const record = formatRecord(workRecord(source), Math.floor(historyBudget * RECORD_SHARE));
+  const room = historyBudget - estimateTokens([...plan.head, plan.request, ...messages2.slice(plan.keepFrom)]) - estimateTextTokens(record) - 96;
+  const maxOutputTokens = Math.min(opts.maxSummaryTokens ?? MAX_SUMMARY, budget.output, Math.max(64, Math.floor(room * 0.6)));
+  const inputLimit2 = Math.max(256, opts.contextWindow - maxOutputTokens - Math.ceil(opts.contextWindow * 0.08) - 400);
+  const collected = () => ({ plan, summary: summaryInput(assistantWords(source), Math.max(200, Math.min(MAX_SUMMARY, Math.floor(room * 0.6)))), record, modelWritten: false });
+  if (opts.instant) return collected();
+  const transcript = summaryInput(source, inputLimit2);
+  const allowed = Math.min(maxOutputTokens, opts.billing ? opts.billing.remaining() - estimateTextTokens(transcript) - 400 : Infinity);
+  if (allowed < 64) return collected();
+  try {
+    const result = await generateText4({ model: opts.model, instructions: summaryInstructions(opts.focus), messages: [{ role: "user", content: `<conversation>
+${transcript}
+</conversation>
+
+Write the handover now.` }], maxOutputTokens: allowed, abortSignal: opts.signal, maxRetries: 0, ...opts.headers ? { headers: opts.headers } : {} });
+    opts.billing?.usage(result.usage.inputTokens ?? 0, result.usage.outputTokens ?? 0);
+    opts.signal?.throwIfAborted();
+    const summary = tidySummary(result.text, result.finishReason === "length");
+    if (!summary) throw new Error("Empty compaction summary");
+    return { plan, summary, record, modelWritten: true };
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    if (error?.code === "token-limit") throw error;
+    return collected();
+  }
+}
+var callIds = (message) => Array.isArray(message.content) ? message.content.map((part) => "toolCallId" in part ? part.toolCallId : "").join() : "";
+function sameMessage(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.role !== b.role) return false;
+  return a.role === "tool" ? callIds(a) === callIds(b) : JSON.stringify(a.content) === JSON.stringify(b.content);
+}
+function applyCompaction(messages2, prepared, base = messages2) {
+  const { plan } = prepared;
+  if (messages2.length < plan.keepFrom) return;
+  for (let i = 0; i < plan.keepFrom; i++) if (!sameMessage(messages2[i], base[i])) return;
+  const context = [prepared.summary, prepared.record].filter(Boolean).join("\n\n");
+  return [...plan.head, withContext(plan.request, context), ...messages2.slice(plan.keepFrom)];
+}
+async function compactHistory(messages2, opts) {
+  const prepared = await prepareCompaction(messages2, opts);
+  return (prepared && applyCompaction(messages2, prepared)) ?? messages2;
+}
+var CompactionAhead = class {
+  /** True while the local model still reads the compacted chat. */
+  warming = false;
+  job;
+  get running() {
+    return !!this.job && !this.job.settled;
+  }
+  get ready() {
+    return !!this.job?.ready;
+  }
+  /** warm lets a local model read the compacted chat while the user is still thinking. */
+  start(messages2, opts, warm) {
+    if (this.job) return;
+    const controller = new AbortController();
+    const base = messages2.slice();
+    const promise = prepareCompaction(base, { ...opts, signal: controller.signal }).then((value) => value?.modelWritten ? value : void 0).catch(() => void 0);
+    const job = { base, controller, settled: false, promise };
+    this.warming = !!warm;
+    void promise.then((value) => {
+      if (this.job !== job) return;
+      job.ready = value;
+      job.settled = true;
+      const next = value && warm && applyCompaction(base, value);
+      if (next) return warm(next, controller.signal);
+    }).catch(() => void 0).finally(() => {
+      if (this.job === job) this.warming = false;
+    });
+    this.job = job;
+  }
+  /** Swap now if the summary is ready. With wait, stay with a running one instead of starting over. */
+  async take(messages2, wait, signal) {
+    signal?.throwIfAborted();
+    const job = this.job;
+    if (!job || !job.settled && !wait) return;
+    if (!job.settled) {
+      const stop = () => {
+        if (this.job === job) this.cancel();
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+        await Promise.race([job.promise, new Promise((resolve) => job.controller.signal.addEventListener("abort", () => resolve(), { once: true }))]);
+      } finally {
+        signal?.removeEventListener("abort", stop);
+      }
+      signal?.throwIfAborted();
+    }
+    if (this.job !== job) return;
+    this.cancel();
+    return job.ready && applyCompaction(messages2, job.ready, job.base);
+  }
+  cancel() {
+    const job = this.job;
+    this.job = void 0;
+    this.warming = false;
+    job?.controller.abort();
+  }
+};
+
 // vendor/notch-cli/src/context/project-instructions.ts
 import fs14 from "fs/promises";
 import path19 from "path";
@@ -5866,7 +6246,7 @@ async function safeRead(filePath) {
 import fs15 from "fs/promises";
 import path20 from "path";
 import os4 from "os";
-import { generateText as generateText4 } from "ai";
+import { generateText as generateText5 } from "ai";
 var MEMORY_DIR = path20.join(os4.homedir(), ".notch", "memory");
 var INDEX_FILE = path20.join(MEMORY_DIR, "MEMORY.md");
 var SUMMARY_FILE = path20.join(MEMORY_DIR, "SUMMARY.md");
@@ -6094,6 +6474,8 @@ function microcompact(messages2, opts = {}) {
       const toolName = normalizeToolName(b.toolName);
       if (!MICROCOMPACT_ALLOWLIST.has(toolName)) return block;
       if (toolResultValue(b) === MICROCOMPACT_CLEARED_MESSAGE) return block;
+      const value = toolResultValue(b);
+      if (value?.isError && serializedLength(value) <= 1200) return block;
       savedChars += Math.max(0, serializedLength(toolResultValue(b)) - MICROCOMPACT_CLEARED_MESSAGE.length);
       cleared++;
       touched = true;
@@ -6143,10 +6525,10 @@ Available tools: {tool_names}
 
 User message: {user_message}`;
 async function intentGate(model, userMessage, toolNames) {
-  const { generateText: generateText6 } = await import("ai");
+  const { generateText: generateText7 } = await import("ai");
   const prompt = INTENT_GATE_PROMPT.replace("{tool_names}", toolNames.join(", ")).replace("{user_message}", userMessage.slice(0, 500));
   try {
-    const result = await generateText6({
+    const result = await generateText7({
       model,
       messages: [{ role: "user", content: prompt }],
       maxOutputTokens: 10,
@@ -6245,13 +6627,13 @@ Tools: {tool_names}
 JSON:`
 ];
 async function correctionPass(model, rawOutput, toolNames, conversationMessages, maxAttempts) {
-  const { generateText: generateText6 } = await import("ai");
+  const { generateText: generateText7 } = await import("ai");
   for (let i = 0; i < Math.min(maxAttempts, CORRECTION_PROMPTS.length); i++) {
     const promptTemplate = CORRECTION_PROMPTS[i];
     if (!promptTemplate) continue;
     const prompt = promptTemplate.replace("{raw_output}", rawOutput.slice(0, 1500)).replace("{raw_output_short}", rawOutput.slice(0, 500)).replace("{tool_names}", toolNames.join(", "));
     try {
-      const result = await generateText6({
+      const result = await generateText7({
         model,
         messages: [
           ...conversationMessages.slice(-4),
@@ -6564,57 +6946,71 @@ async function runAgentLoopInternal(messages2, config) {
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory;
-  const clearOldTools = () => {
-    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
-    if (mc.cleared > 0) {
-      history = mc.messages;
-      config.onMicrocompact?.(mc.cleared, mc.savedChars);
+  const summaryOptions = () => ({ model: config.model, contextWindow, historyBudget: Math.floor(budget.history / tokenRatio) });
+  const load = (messages3) => estimateTokens(messages3) * tokenRatio / budget.history;
+  const billing = config.maxTotalTokens ? {
+    remaining: () => config.maxTotalTokens - totalPromptTokens - totalCompletionTokens,
+    usage: (input, output) => {
+      totalPromptTokens += input;
+      totalCompletionTokens += output;
+      config.onUsage?.({ inputTokens: input, outputTokens: output, contextWindow });
+      if (totalPromptTokens + totalCompletionTokens >= config.maxTotalTokens) throw Object.assign(Error("The automation reached its token limit."), { code: "token-limit" });
     }
+  } : void 0;
+  const ahead = local || billing ? void 0 : config.ahead;
+  const withoutOldTools = () => {
+    const mc = microcompact(history, { keepLastN: 6, threshold: 0 });
+    return mc.cleared > 0 && load(mc.messages) < (local ? 0.75 : AHEAD_AT) ? mc : void 0;
   };
   const compact = async () => {
-    let estimated;
+    config.toolContext.abortSignal?.throwIfAborted();
+    const used = load(history), due = used >= COMPACT_AT;
+    if (ahead && due) {
+      const swapped = await ahead.take(history, true, config.toolContext.abortSignal);
+      if (swapped && load(swapped) < COMPACT_AT) {
+        await replaceHistory(() => swapped);
+        return;
+      }
+    } else if (ahead && used >= AHEAD_AT && !withoutOldTools()) ahead.start(history, { ...summaryOptions(), target: COMPACT_TARGET - (COMPACT_AT - AHEAD_AT) });
+    if (!due) return;
     if (local) {
-      config.toolContext.abortSignal?.throwIfAborted();
       const plan = planLocalHistory(history, budget.compactAt, tokenRatio);
       if ("request" in plan) return plan.request;
-      estimated = plan.estimate;
-      if (history.length > 50) {
-        clearOldTools();
-        estimated = estimateTokens(history);
-        if (estimated * tokenRatio < budget.compactAt) return;
-      }
-    } else {
-      estimated = estimateTokens(history);
-      if (estimated * tokenRatio < budget.compactAt) return;
     }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
+      const estimated = estimateTokens(history) * tokenRatio;
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;
-      const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated * tokenRatio);
+      const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated);
       if (next > contextWindow) {
         contextWindow = next;
         config.model = config.resolveContext(next);
         budget = contextBudget(next, overhead, outputLimit);
         toolCtxWithCache.promptContextWindow = next;
-        if (estimated * tokenRatio < budget.compactAt) return;
+        if (estimated < budget.compactAt) return;
       }
     }
-    const fingerprint2 = JSON.stringify(history);
-    if (fingerprint2 === lastCompactedHistory && estimated * tokenRatio <= budget.history) return;
+    if (JSON.stringify(history) === lastCompactedHistory && load(history) <= 1) return;
+    const mc = withoutOldTools();
+    if (mc) {
+      history = mc.messages;
+      config.onMicrocompact?.(mc.cleared, mc.savedChars);
+      return;
+    }
+    await replaceHistory(async () => {
+      const next = await compactHistory(history, { ...summaryOptions(), instant: local, billing, signal: config.toolContext.abortSignal });
+      return load(next) < COMPACT_AT ? next : budgetReduce(next, { keepLastN: 0, maxToolResultChars: Math.max(800, Math.floor(budget.history / tokenRatio * 0.5)) }).messages;
+    });
+    if (load(history) > 1) throw new Error("The current request or tool results exceed the selected context. Increase context or split the request; the transcript has been saved.");
+  };
+  const replaceHistory = async (next) => {
     await config.onCompact?.(history);
     await config.toolContext.runHook?.("pre-compact", { messageCount: history.length });
-    history = await autoCompress(history, config.model, contextWindow, () => {
+    const compacted = await next();
+    if (compacted !== history) {
+      history = compacted;
       wasCompressed = true;
       config.onCompress?.();
-    }, config.toolContext.abortSignal, Math.floor(budget.history / tokenRatio), config.maxTotalTokens ? {
-      remaining: () => config.maxTotalTokens - totalPromptTokens - totalCompletionTokens,
-      usage: (input, output) => {
-        totalPromptTokens += input;
-        totalCompletionTokens += output;
-        config.onUsage?.({ inputTokens: input, outputTokens: output, contextWindow });
-        if (totalPromptTokens + totalCompletionTokens >= config.maxTotalTokens) throw Object.assign(Error("The automation reached its token limit."), { code: "token-limit" });
-      }
-    } : void 0);
-    if (estimateTokens(history) * tokenRatio > budget.history) throw new Error("The current request or tool results exceed the selected context. Increase context or split the request; the transcript has been saved.");
+    }
     lastCompactedHistory = JSON.stringify(history);
     await config.toolContext.runHook?.("post-compact", { messageCount: history.length });
   };
@@ -6629,7 +7025,6 @@ async function runAgentLoopInternal(messages2, config) {
   while (iterations < maxIter) {
     config.toolContext.abortSignal?.throwIfAborted();
     iterations++;
-    if (!local) clearOldTools();
     if (webOnlyTurn && guard.hasFetchedSource && estimateTokens(history) * tokenRatio >= budget.compactAt) finishResearch = true;
     if (finishResearch) guard.closeWebResearch();
     const activeTools = toolNames.filter((name) => guard.webToolAvailable(name));
@@ -7412,7 +7807,7 @@ var AgentTeam = class {
     const resolved = resolveByokModel(spec);
     const model = view.local ? resolved.model : budgetModel(resolved.model, task, this.limits, view, this.totals);
     if (planning) {
-      const answer = await generateText5({
+      const answer = await generateText6({
         model,
         prompt: task.prompt,
         abortSignal: signal,
@@ -8112,7 +8507,8 @@ ${turn.instructions}` : ""),
       onUsage: turn.onUsage,
       onResponseStep: turn.onResponseStep,
       maxOutputTokens: turn.maxOutputTokens,
-      onCompact: turn.onCompact
+      onCompact: turn.onCompact,
+      ahead: turn.ahead
     });
   } finally {
     await mcp?.close();
@@ -8123,6 +8519,7 @@ export {
   AgentTeam,
   COLIBRI_VERSION,
   CheckpointManager,
+  CompactionAhead,
   LOCAL_MODEL_CATALOG,
   STRATA_CONTROL,
   STRATA_VERSION,

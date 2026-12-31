@@ -1,6 +1,6 @@
 {
   "name": "@freesyntax/notch-desktop",
-  "version": "0.1.54",
+  "version": "0.1.55",
   "private": true,
   "type": "module",
   "description": "notch by freesyntax.dev: local models first, optional provider API keys",
@@ -44,7 +44,7 @@
     "@cursor/sdk": "1.0.38",
     "@earendil-works/pi-ai": "^1.2.0",
     "@ff-labs/fff-node": "0.11.0",
-    "@freesyntax/notch-cli": "0.8.1",
+    "@freesyntax/notch-cli": "0.8.5",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "ai": "^7.0.138",
@@ -52,9 +52,9 @@
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
     "electron-updater": "6.8.9",
-    "glob": "14.0.6",
+    "glob": "15.0.20",
     "ignore": "^6.0.2",
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.31",
     "ora": "^8.1.1",
     "playwright-core": "1.64.1",
     "simple-git": "^4.0.2",
@@ -72,11 +72,14 @@
     "typescript": "5.9.3"
   },
   "overrides": {
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "esbuild": "0.28.2",
     "glob": "$glob",
     "minimatch": "$minimatch",
-    "ws": "8.23.0"
+    "ws": "8.23.2",
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   },
   "engines": {
     "node": ">=22.19.0"

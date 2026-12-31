@@ -19,7 +19,8 @@ import { promises as fs } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { buildToolMap, type ToolContext } from '../tools/index.js';
 import { isLoopback } from '../providers/chat-endpoint.js';
-import { isLocalContext, planLocalHistory, autoCompress, estimateTokens, safeTailStart } from './compression.js';
+import { isLocalContext, planLocalHistory, budgetReduce, estimateTokens, safeTailStart } from './compression.js';
+import { AHEAD_AT, COMPACT_AT, COMPACT_TARGET, compactHistory, type CompactionAhead } from './compaction.js';
 import { contextBudget, estimateTextTokens, fitContextWindow } from './context-budget.js';
 import { loadProjectInstructions } from '../context/project-instructions.js';
 import { formatMemoriesForPrompt } from '../memory/index.js';
@@ -64,6 +65,8 @@ export interface AgentConfig {
   colibriModelId?: string;
   maxOutputTokens?: number;
   onCompact?: (messages: ModelMessage[]) => Promise<void>;
+  /** Shared by the turns of one cloud session. Writes the next summary before it is needed. */
+  ahead?: CompactionAhead;
   /** Correction pipeline config — auto-detected from model ID if omitted */
   correction?: CorrectionConfig;
   /** Model ID string for auto-detecting correction preset */
@@ -253,54 +256,65 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
   let budget = contextBudget(contextWindow, overhead, outputLimit);
   let tokenRatio = 1;
   let lastCompactedHistory: string | undefined;
-  const clearOldTools = () => {
-    const mc = microcompact(history, { keepLastN: 6, threshold: 50 });
-    if (mc.cleared > 0) {
-      history = mc.messages;
-      config.onMicrocompact?.(mc.cleared, mc.savedChars);
-    }
+  const summaryOptions = () => ({ model: config.model, contextWindow, historyBudget: Math.floor(budget.history / tokenRatio) });
+  const load = (messages: ModelMessage[]) => estimateTokens(messages) * tokenRatio / budget.history;
+  const billing = config.maxTotalTokens ? {
+    remaining: () => config.maxTotalTokens! - totalPromptTokens - totalCompletionTokens,
+    usage: (input: number, output: number) => {
+      totalPromptTokens += input; totalCompletionTokens += output;
+      config.onUsage?.({ inputTokens: input, outputTokens: output, contextWindow });
+      if (totalPromptTokens + totalCompletionTokens >= config.maxTotalTokens!) throw Object.assign(Error('The automation reached its token limit.'), { code: 'token-limit' });
+    },
+  } : undefined;
+  // One graphics card cannot answer and summarize at once, and an automation must count every token before it is spent.
+  const ahead = local || billing ? undefined : config.ahead;
+  // Clearing changes old messages, and that makes a provider reread everything after them.
+  // Do it once under pressure, and only when it is enough to avoid a summary.
+  const withoutOldTools = () => {
+    const mc = microcompact(history, { keepLastN: 6, threshold: 0 });
+    // Clearing loses less than a summary. A cloud provider also charges for each reread, so there it must free more.
+    return mc.cleared > 0 && load(mc.messages) < (local ? .75 : AHEAD_AT) ? mc : undefined;
   };
   const compact = async () => {
-    let estimated: number;
+    config.toolContext.abortSignal?.throwIfAborted();
+    const used = load(history), due = used >= COMPACT_AT;
+    if (ahead && due) {
+      const swapped = await ahead.take(history, true, config.toolContext.abortSignal);
+      if (swapped && load(swapped) < COMPACT_AT) { await replaceHistory(() => swapped); return; }
+    } else if (ahead && used >= AHEAD_AT && !withoutOldTools()) ahead.start(history, { ...summaryOptions(), target: COMPACT_TARGET - (COMPACT_AT - AHEAD_AT) });
+    if (!due) return;
     if (local) {
-      config.toolContext.abortSignal?.throwIfAborted();
       const plan = planLocalHistory(history, budget.compactAt, tokenRatio);
       if ('request' in plan) return plan.request;
-      estimated = plan.estimate;
-      // Only use the legacy sweep when the non-destructive view cannot fit.
-      if (history.length > 50) {
-        clearOldTools();
-        estimated = estimateTokens(history);
-        if (estimated * tokenRatio < budget.compactAt) return;
-      }
-    } else {
-      estimated = estimateTokens(history);
-      if (estimated * tokenRatio < budget.compactAt) return;
     }
     if (config.resolveContext && (config.contextWindows?.length || config.refreshContextWindows)) {
+      const estimated = estimateTokens(history) * tokenRatio;
       const choices = config.refreshContextWindows ? await config.refreshContextWindows() : config.contextWindows;
-      const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated * tokenRatio);
+      const next = fitContextWindow(contextWindow, overhead, outputLimit, choices, estimated);
       if (next > contextWindow) {
         contextWindow = next;
         config.model = config.resolveContext(next);
         budget = contextBudget(next, overhead, outputLimit);
         toolCtxWithCache.promptContextWindow = next;
-        if (estimated * tokenRatio < budget.compactAt) return;
+        if (estimated < budget.compactAt) return;
       }
     }
     // The pre-loop check and first step can see the same protected active turn.
-    const fingerprint = JSON.stringify(history);
-    if (fingerprint === lastCompactedHistory && estimated * tokenRatio <= budget.history) return;
+    if (JSON.stringify(history) === lastCompactedHistory && load(history) <= 1) return;
+    const mc = withoutOldTools();
+    if (mc) { history = mc.messages; config.onMicrocompact?.(mc.cleared, mc.savedChars); return; }
+    await replaceHistory(async () => {
+      const next = await compactHistory(history, { ...summaryOptions(), instant: local, billing, signal: config.toolContext.abortSignal });
+      // One recent result can be larger than the window on its own.
+      return load(next) < COMPACT_AT ? next : budgetReduce(next, { keepLastN: 0, maxToolResultChars: Math.max(800, Math.floor(budget.history / tokenRatio * .5)) }).messages;
+    });
+    if (load(history) > 1) throw new Error('The current request or tool results exceed the selected context. Increase context or split the request; the transcript has been saved.');
+  };
+  const replaceHistory = async (next: () => ModelMessage[] | Promise<ModelMessage[]>) => {
     await config.onCompact?.(history);
     await config.toolContext.runHook?.('pre-compact', { messageCount: history.length });
-    history = await autoCompress(history, config.model, contextWindow, () => {
-      wasCompressed = true;
-      config.onCompress?.();
-    }, config.toolContext.abortSignal, Math.floor(budget.history / tokenRatio),config.maxTotalTokens?{
-      remaining:()=>config.maxTotalTokens!-totalPromptTokens-totalCompletionTokens,
-      usage:(input,output)=>{totalPromptTokens+=input;totalCompletionTokens+=output;config.onUsage?.({inputTokens:input,outputTokens:output,contextWindow});if(totalPromptTokens+totalCompletionTokens>=config.maxTotalTokens!)throw Object.assign(Error('The automation reached its token limit.'),{code:'token-limit'});},
-    }:undefined);
-    if (estimateTokens(history) * tokenRatio > budget.history) throw new Error('The current request or tool results exceed the selected context. Increase context or split the request; the transcript has been saved.');
+    const compacted = await next();
+    if (compacted !== history) { history = compacted; wasCompressed = true; config.onCompress?.(); }
     lastCompactedHistory = JSON.stringify(history);
     await config.toolContext.runHook?.('post-compact', { messageCount: history.length });
   };
@@ -326,7 +340,6 @@ async function runAgentLoopInternal(messages: ModelMessage[], config: AgentConfi
     config.toolContext.abortSignal?.throwIfAborted();
     iterations++;
 
-    if (!local) clearOldTools();
     if (webOnlyTurn && guard.hasFetchedSource && estimateTokens(history) * tokenRatio >= budget.compactAt) finishResearch = true;
     if (finishResearch) guard.closeWebResearch();
     const activeTools = toolNames.filter(name => guard.webToolAvailable(name));

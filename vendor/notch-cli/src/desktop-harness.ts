@@ -34,6 +34,7 @@ export { startColibri } from './providers/colibri.js';
 export { COLIBRI_VERSION, prepareColibri, colibriCatalog, colibriStatus, colibriPlan, colibriModels, installColibri, validateColibri, stopColibri, colibriCompatibility, setColibriPreference } from './providers/colibri.js';
 export { STRATA_VERSION, STRATA_CONTROL, prepareStrata, strataCatalog, strataModels, strataStatus, strataPlan, setStrataDirectory, installStrata, startStrata, stopStrata } from './providers/strata.js';
 export { autoCompress, fullCompact, safeTailStart, estimateTokens } from './agent/compression.js';
+export { CompactionAhead } from './agent/compaction.js';
 export type { ModelMessage, AccessMode };
 export interface DesktopTurn {
   mcpServers?: Record<string, any>;
@@ -77,6 +78,8 @@ export interface DesktopTurn {
   onUsage?: AgentConfig['onUsage'];
   onResponseStep?: AgentConfig['onResponseStep'];
   onCompact?: AgentConfig['onCompact'];
+  /** Owned by the chat, so a summary started in one turn is ready in the next. */
+  ahead?: AgentConfig['ahead'];
   onLog?: (message: string) => void;
   onQueue?: (message: string | null) => void;
   onLifecycle?: (event: string, payload: Record<string, unknown>) => Promise<void>;
@@ -193,7 +196,7 @@ export async function runDesktopTurn(turn: DesktopTurn) {
       maxIterations: turn.maxIterations,maxTotalTokens:turn.maxTotalTokens, contextWindow: selection.contextWindow, strataModelId: provider === 'strata' ? (isByokRef(selection.model) ? parseByokRef(selection.model).model : selection.model) : undefined, strataAutoContext: turn.strataAutoContext, colibriAutoContext: turn.colibriAutoContext ?? selection.contextWindow === undefined, colibriModelId: selection.byokProvider === 'colibri' ? (selection.model.startsWith('colibri/') ? selection.model.slice(8) : selection.model) : undefined,
       onTextChunk: turn.onText, onToolCall: turn.onToolCall, onToolResult: turn.onToolResult,
       onUsage: turn.onUsage, onResponseStep: turn.onResponseStep,
-      maxOutputTokens: turn.maxOutputTokens, onCompact: turn.onCompact,
+      maxOutputTokens: turn.maxOutputTokens, onCompact: turn.onCompact, ahead: turn.ahead,
     });
   } finally { await mcp?.close(); await turn.checkpoints.commit('Desktop turn'); }
 }
